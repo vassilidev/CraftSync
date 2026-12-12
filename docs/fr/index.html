@@ -13,6 +13,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+// Christmas look from December 1 to January 6.
+{ const d = new Date(); if (d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6)) document.documentElement.classList.add("xmas"); }
+</script>
 <style>
 @font-face { font-family: Monocraft; src: url(../fonts/Monocraft.woff) format("woff"); font-weight: 400; font-display: swap; }
 :root {
@@ -403,6 +407,70 @@ details p { margin: 0 0 14px 38px !important; }
 }
 .footer p { margin: 4px 0; }
 
+/* Christmas */
+.xmas .banner, .xmas .view-game { background-image: url(../img/banner-snow.png); }
+.xmas .gui, .xmas .widget { position: relative; }
+.xmas .gui::before, .xmas .widget::before {
+	content: "";
+	position: absolute;
+	top: -9px;
+	left: -3px;
+	right: -3px;
+	height: 21px;
+	background: url(../img/snow-cap.png) 0 0 / 96px 21px repeat-x;
+	pointer-events: none;
+}
+.snow { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+.snow-toggle {
+	position: absolute;
+	top: 12px;
+	left: 16px;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 12px;
+	color: #fff;
+	font: 600 16px var(--pixel);
+	text-shadow: 2px 2px 0 #3F3F3F;
+	background: rgba(0, 0, 0, .45);
+	border: 2px solid #000;
+	cursor: pointer;
+}
+.snow-toggle:hover { color: var(--gold); }
+.snow-toggle img { width: 14px; height: 14px; }
+.snow-toggle[aria-pressed="false"] img { opacity: .35; }
+.xmas-tree { position: absolute; bottom: 10px; width: 102px; height: 132px; pointer-events: none; }
+.xmas-tree.left { left: max(12px, calc(50% - 520px)); }
+.xmas-tree.right { right: max(12px, calc(50% - 520px)); }
+.xmas-tree .O { fill: #3CFF7A; }
+.xmas-tree .G { fill: #0A3A1E; }
+.xmas-tree .T { fill: #6B4426; }
+.xmas-tree .S { fill: #FFE45C; }
+.xmas-tree .bulb { fill: var(--c); }
+.lights {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: -16px;
+	z-index: 2;
+	display: flex;
+	gap: 34px;
+	height: 20px;
+	padding-left: 14px;
+	overflow: hidden;
+	pointer-events: none;
+}
+.lights .bulb { position: relative; flex: none; width: 6px; height: 9px; margin-top: 7px; background: var(--c); box-shadow: 0 0 8px 2px var(--c); }
+.lights .bulb:nth-child(even) { margin-top: 9px; }
+.lights .bulb::before { content: ""; position: absolute; top: -3px; left: 1px; width: 4px; height: 3px; background: #2B2B2B; }
+.bulb { animation: twinkle 1.6s infinite; }
+.b1 { --c: #FF3B5C; }
+.b2 { --c: #FFD23F; animation-delay: -.4s; }
+.b3 { --c: #3BC8FF; animation-delay: -.8s; }
+.b4 { --c: #FF4FD8; animation-delay: -1.2s; }
+.b5 { --c: #3CFF7A; animation-delay: -.6s; }
+@keyframes twinkle { 50% { opacity: .3; } }
+
 @media (max-width: 640px) {
 	.banner { height: 300px; padding-top: 40px; }
 	.splash { left: 62%; top: 118%; }
@@ -413,10 +481,11 @@ details p { margin: 0 0 14px 38px !important; }
 	.nav img { width: 16px; height: 16px; }
 	.intro { grid-template-columns: 1fr; }
 	.intro-skin { display: none; }
+	.xmas-tree { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
 	html { scroll-behavior: auto; }
-	.splash, .hud-sync, .big-sync { animation: none; }
+	.splash, .hud-sync, .big-sync, .bulb { animation: none; }
 }
 </style>
 </head>
@@ -615,6 +684,8 @@ details p { margin: 0 0 14px 38px !important; }
 
 <script src="https://cdn.jsdelivr.net/npm/skinview3d@3.4.2/bundles/skinview3d.bundle.js" integrity="sha384-IpD3xE/jsAa6T7+6PYhg/3FZ+8dAqrFryxJsRs3pCgIYC9b7rUZZbvSMOI1aoQkb" crossorigin="anonymous"></script>
 <script>
+const xmas = document.documentElement.classList.contains("xmas");
+
 // 3D skin viewer; the flat render stays visible if the library can't load.
 const stage = document.querySelector(".intro-skin");
 if (window.skinview3d && stage) {
@@ -627,20 +698,113 @@ if (window.skinview3d && stage) {
 		viewer.autoRotate = true;
 		viewer.autoRotateSpeed = 0.7;
 	}
-	Promise.resolve(viewer.loadSkin("../img/skin-texture.png", { model: "slim" })).then(() => stage.classList.add("is-3d"));
+	Promise.resolve(viewer.loadSkin(xmas ? "../img/skin-texture-xmas.png" : "../img/skin-texture.png", { model: "slim" })).then(() => stage.classList.add("is-3d"));
 }
 
-// Every splash is something the mod really does.
+// Every splash is something the mod really does, plus a few for Christmas.
 const splashes = [
 	"100 % identique !", "Même inventaire !", "Sans clé USB !", "Hors ligne aussi !", "Envoi à chaque sauvegarde !",
 	"Repo privé, rien qu'à toi !", "Pas besoin de git !", "Les coffres aussi !", "10 points de restauration !",
 	"Gratuit et open source !", "Conflits détectés !"
 ];
+if (xmas) splashes.unshift("Joyeux Craftmas !", "Il neige !", "Oh oh oh !");
 const splash = document.querySelector(".splash");
-let current = Math.floor(Math.random() * splashes.length);
+let current = xmas ? 0 : Math.floor(Math.random() * splashes.length);
 const showSplash = () => { splash.textContent = splashes[current % splashes.length]; };
 showSplash();
 splash.addEventListener("click", () => { current++; showSplash(); });
+
+// Christmas: neon trees, string lights and falling snow (with a switch, off by default for reduced motion).
+if (xmas) {
+	const TREE = [
+		"........S........",
+		".......SSS.......",
+		"......SSSSS......",
+		".......SSS.......",
+		".......S.S.......",
+		"........O........",
+		".......OrO.......",
+		"......OGGGO......",
+		".....OGGGyGO.....",
+		"....OGGbGGGGO....",
+		".....OGGGGpO.....",
+		"....OGGGrGGGO....",
+		"...OGGyGGGGbGO...",
+		"..OOpGGGGrGGGOO..",
+		"....OGGyGGGGO....",
+		"...OGbGGGGpGGO...",
+		"..OrGGGGyGGGGbO..",
+		".OGGGGpGGGGrGGGO.",
+		"OOOOOOOOOOOOOOOOO",
+		".......TTT.......",
+		".......TTT.......",
+		".......TTT......."
+	];
+	const LIGHT = { r: 1, y: 2, b: 3, p: 4 };
+	const tree = side => {
+		let dark = "", glow = "";
+		TREE.forEach((row, y) => [...row].forEach((cell, x) => {
+			if (cell === ".") return;
+			const rect = `<rect x="${x}" y="${y}" width="1" height="1" class="${LIGHT[cell] ? "bulb b" + LIGHT[cell] : cell}"/>`;
+			if (cell === "G" || cell === "T") dark += rect; else glow += rect;
+		}));
+		return `<svg class="xmas-tree ${side}" viewBox="0 0 17 22" shape-rendering="crispEdges" aria-hidden="true">
+			<filter id="neon-${side}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation=".7" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+			${dark}<g filter="url(#neon-${side})">${glow}</g></svg>`;
+	};
+	const bulbs = Array.from({ length: 80 }, (_, i) => `<i class="bulb b${i % 5 + 1}"></i>`).join("");
+	const banner = document.querySelector(".banner");
+	banner.insertAdjacentHTML("beforeend", tree("left") + tree("right") + `<div class="lights" aria-hidden="true">${bulbs}</div>`);
+	banner.insertAdjacentHTML("afterbegin", `<button class="snow-toggle" type="button" title="Activer ou couper la neige"><img src="../img/snowflake.png" alt="">Neige</button>`);
+
+	const toggle = banner.querySelector(".snow-toggle");
+	const snow = Object.assign(document.createElement("canvas"), { className: "snow" });
+	snow.setAttribute("aria-hidden", "true");
+	document.body.append(snow);
+	const pen = snow.getContext("2d");
+	let flakes = [], frameId = 0, last = 0;
+	// Bigger flakes are closer, so they fall faster.
+	const flake = anywhere => {
+		const size = [2, 3, 3, 4][Math.floor(Math.random() * 4)];
+		return { x: Math.random() * snow.width, y: anywhere ? Math.random() * snow.height : -size, size, speed: 12 + size * 12 + Math.random() * 10, sway: Math.random() * 6.3 };
+	};
+	const fill = () => {
+		snow.width = innerWidth;
+		snow.height = innerHeight;
+		flakes = Array.from({ length: Math.min(150, Math.round(innerWidth * innerHeight / 11000)) }, () => flake(true));
+	};
+	const frame = time => {
+		const dt = Math.min(.05, (time - last) / 1000);
+		last = time;
+		pen.clearRect(0, 0, snow.width, snow.height);
+		pen.fillStyle = "rgba(255, 255, 255, .85)";
+		for (const f of flakes) {
+			f.y += f.speed * dt;
+			f.sway += dt;
+			if (f.y > snow.height) Object.assign(f, flake(false));
+			pen.fillRect(Math.round(f.x + Math.sin(f.sway) * 6), Math.round(f.y), f.size, f.size);
+		}
+		frameId = requestAnimationFrame(frame);
+	};
+	const setSnow = on => {
+		toggle.setAttribute("aria-pressed", on);
+		snow.hidden = !on;
+		cancelAnimationFrame(frameId);
+		if (on) {
+			last = performance.now();
+			frameId = requestAnimationFrame(frame);
+		}
+	};
+	fill();
+	addEventListener("resize", fill);
+	toggle.addEventListener("click", () => {
+		const on = toggle.getAttribute("aria-pressed") !== "true";
+		localStorage.setItem("craftsync-snow", on ? "on" : "off");
+		setSnow(on);
+	});
+	const saved = localStorage.getItem("craftsync-snow");
+	setSnow(saved ? saved === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
 
 // Keep the download box and the version list in step with GitHub releases; the static HTML is the fallback.
 const day = date => new Date(date).toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "short", year: "numeric" });
