@@ -26,9 +26,9 @@ No USB stick, no folder to copy, no git to install.
 
 | | Step | What you do |
 |:-:|---|---|
-| **1** | 🔑 **Connect GitHub** | In the Singleplayer menu, click the ☁ cloud at the top. The mod walks you through it, once per computer. |
+| **1** | 🔑 **Connect GitHub** | In the Singleplayer menu, click **CraftSync** at the top. The mod walks you through it, once per computer. |
 | **2** | ☁️ **Pick your worlds** | Click **Sync** next to a world. A small cloud shows up next to its name. |
-| **3** | ⛏️ **Play** | That's it. On your other computer, click **Get a world** and play. |
+| **3** | ⛏️ **Play** | That's it. On your other computer, open CraftSync and click **Download** next to the world. |
 
 ## ✨ Features
 
@@ -38,8 +38,9 @@ No USB stick, no folder to copy, no git to install.
 
 **🪄 Invisible**
 - Uploads on every save: autosave, pause menu, quitting
-- Only changed files are sent
-- A small spinning cloud while it uploads, nothing else
+- Only what GitHub doesn't have yet is sent
+- **Upload now** in the pause menu when you want to be sure
+- A small cloud with a percentage while it uploads
 
 </td>
 <td width="50%" valign="top">
@@ -77,7 +78,7 @@ No USB stick, no folder to copy, no git to install.
 You need **Minecraft 26.3**, **[Fabric Loader](https://fabricmc.net/use/installer/) 0.19.5+** and **[Fabric API](https://modrinth.com/mod/fabric-api)**.
 
 1. Download `craftsync-<version>.jar` from the [latest release](https://github.com/vassilidev/CraftSync/releases/latest) and drop it into your `mods` folder.
-2. Start the game, open **Singleplayer** and click the cloud. No world yet? The cloud is in the top right of the **Create World** screen.
+2. Start the game, open **Singleplayer** and click **CraftSync**. No world yet? A cloud button sits in the top right of the **Create World** screen.
 3. The first time, the in-game guide helps you create a small GitHub app (about two minutes) and log in. Use the same Client ID on all your computers.
 
 <details>

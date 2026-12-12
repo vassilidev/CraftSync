@@ -7,7 +7,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -21,20 +23,27 @@ import net.minecraft.client.gui.layouts.GridLayout;
 import net.minecraft.client.gui.layouts.HeaderAndFooterLayout;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import net.minecraft.world.level.storage.LevelSummary;
 import org.jspecify.annotations.Nullable;
 
-/** The CraftSync menu: first-time setup, GitHub login, then the list of worlds with their sync switch. */
+/** The CraftSync menu: first-time setup, GitHub login, then every world with what can be done with it. */
 final class SyncScreen extends Screen {
 	private static final int TEXT_WIDTH = 300;
+	private static final int NAME_WIDTH = 150;
 
 	final Screen parent;
-	private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, 48, 33);
+	private HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, 48, 33);
 	private @Nullable List<LevelSummary> worlds;
+	private @Nullable List<WorldSync.RemoteWorld> remote;
+	private @Nullable Exception remoteError;
 	private boolean loadingWorlds;
+	private boolean loadingRemote;
 	private @Nullable EditBox clientIdField;
 	private int ticks;
 
@@ -45,6 +54,8 @@ final class SyncScreen extends Screen {
 
 	@Override
 	protected void init() {
+		// A new layout on every rebuild: a reused one keeps the old widgets, invisible but still catching clicks.
+		layout = new HeaderAndFooterLayout(this, 48, 33);
 		LinearLayout header = layout.addToHeader(LinearLayout.vertical().spacing(4));
 		header.defaultCellSetting().alignHorizontallyCenter();
 		LinearLayout titleRow = header.addChild(LinearLayout.horizontal().spacing(6));
@@ -70,10 +81,7 @@ final class SyncScreen extends Screen {
 
 		LinearLayout footer = layout.addToFooter(LinearLayout.horizontal().spacing(8));
 		if (Account.connected()) {
-			footer.addChild(Button.builder(Component.translatable("craftsync.fetch"), b -> minecraft.gui.setScreen(new RemoteWorldsScreen(this)))
-				.width(150)
-				.tooltip(Tooltip.create(Component.translatable("craftsync.fetch.tooltip")))
-				.build());
+			footer.addChild(Button.builder(Component.translatable("craftsync.logout"), b -> logout()).width(100).build());
 		}
 		footer.addChild(Button.builder(CommonComponents.GUI_DONE, b -> onClose()).width(100).build());
 
@@ -112,55 +120,106 @@ final class SyncScreen extends Screen {
 		column.addChild(Button.builder(Component.translatable("craftsync.signup"), b -> Blaze3D.openUri(URI.create("https://github.com/signup"))).width(200).build());
 	}
 
+	/** Worlds on this computer, then worlds on GitHub: each with its state and the actions that make sense for it. */
 	private void worldList(LinearLayout column) {
 		if (worlds == null) {
 			column.addChild(new StringWidget(Component.translatable("craftsync.loading"), font));
 			loadWorlds();
 			return;
 		}
+		GridLayout grid = new GridLayout().columnSpacing(8).rowSpacing(6);
+		grid.defaultCellSetting().alignVerticallyMiddle();
+		GridLayout.RowHelper rows = grid.createRowHelper(3);
+
+		section(rows, "craftsync.section.local", 0);
 		if (worlds.isEmpty()) {
-			column.addChild(paragraph(Component.translatable("craftsync.no_worlds"), true));
-		} else {
-			GridLayout grid = new GridLayout().columnSpacing(8).rowSpacing(4);
-			grid.defaultCellSetting().alignVerticallyMiddle();
-			GridLayout.RowHelper rows = grid.createRowHelper(4);
-			for (LevelSummary world : worlds) {
-				addRow(rows, world);
-			}
-			column.addChild(grid);
+			rows.addChild(paragraph(Component.translatable("craftsync.no_worlds").withStyle(ChatFormatting.GRAY), false), 3);
 		}
-		column.addChild(Button.builder(Component.translatable("craftsync.logout"), b -> logout()).width(120).build());
+		Set<String> here = new HashSet<>();
+		for (LevelSummary world : worlds) {
+			localRow(rows, world, here);
+		}
+
+		section(rows, "craftsync.section.online", 10);
+		if (remoteError != null) {
+			rows.addChild(paragraph(SyncFlows.describe(remoteError), false), 3);
+			rows.addChild(Button.builder(Component.translatable("craftsync.retry"), b -> {
+				remoteError = null;
+				rebuildWidgets();
+			}).width(100).build(), 3);
+		} else if (remote == null) {
+			rows.addChild(new StringWidget(Component.translatable("craftsync.online.loading").withStyle(ChatFormatting.GRAY), font), 3);
+			loadRemote();
+		} else if (remote.isEmpty()) {
+			rows.addChild(paragraph(Component.translatable("craftsync.online.empty").withStyle(ChatFormatting.GRAY), false), 3);
+		} else {
+			for (WorldSync.RemoteWorld world : remote) {
+				remoteRow(rows, world, here.contains(world.branch()));
+			}
+		}
+		column.addChild(grid);
 	}
 
-	private void addRow(GridLayout.RowHelper rows, LevelSummary world) {
+	private void section(GridLayout.RowHelper rows, String key, int gap) {
+		rows.addChild(new StringWidget(Component.translatable(key).withStyle(ChatFormatting.YELLOW), font), 3, rows.newCellSettings().paddingTop(gap));
+	}
+
+	private void localRow(GridLayout.RowHelper rows, LevelSummary world, Set<String> here) {
 		Path dir = minecraft.getLevelSource().getLevelPath(world.getLevelId());
-		boolean synced = WorldSync.isSynced(dir);
 		String name = world.getLevelName();
-		rows.addChild(ImageWidget.sprite(16, 16, synced ? CraftSyncClient.CLOUD : CraftSyncClient.CLOUD_OFF));
-		rows.addChild(new StringWidget(Component.literal(name), font).setMaxWidth(130));
-
-		Button sync = Button.builder(Component.translatable(synced ? "craftsync.sync.on" : "craftsync.sync.off"), b -> {
-				if (synced) {
-					confirmStop(name, dir);
-				} else {
-					SyncFlows.runTask(this, Component.translatable("craftsync.activity.upload", name), () -> WorldSync.enable(dir, name), this::refresh);
-				}
-			})
-			.width(110)
-			.tooltip(Tooltip.create(Component.translatable(synced ? "craftsync.sync.on.tooltip" : "craftsync.sync.off.tooltip")))
-			.build();
-		if (world.isLocked() || world.isDisabled()) {
-			sync.active = false;
-			sync.setTooltip(Tooltip.create(Component.translatable("craftsync.sync.locked")));
+		WorldSync.State state = WorldSync.isSynced(dir) ? WorldSync.state(dir) : null;
+		String branch = WorldSync.knownBranch(dir);
+		if (branch != null) {
+			here.add(branch);
 		}
-		rows.addChild(sync);
 
-		String copyName = Component.translatable("craftsync.duplicate.suffix", name).getString();
-		rows.addChild(Button.builder(Component.translatable("craftsync.duplicate"), b -> SyncFlows.runTask(this,
-				Component.translatable("craftsync.activity.copy", name), () -> SyncFlows.copyWorld(world.getLevelId(), copyName), this::refresh))
-			.width(70)
-			.tooltip(Tooltip.create(Component.translatable("craftsync.duplicate.tooltip")))
-			.build());
+		rows.addChild(ImageWidget.sprite(16, 16, state != null ? CraftSyncClient.CLOUD : CraftSyncClient.CLOUD_OFF));
+		rows.addChild(nameAndStatus(name, SyncFlows.status(state)));
+
+		LinearLayout buttons = LinearLayout.horizontal().spacing(4);
+		if (state == null) {
+			buttons.addChild(button("craftsync.sync.enable", 100, b -> SyncFlows.runTask(this,
+				Component.translatable("craftsync.activity.upload", name), () -> WorldSync.enable(dir, name), () -> {
+					CraftSyncClient.toast("craftsync.toast.enabled", name);
+					refresh();
+				})));
+		} else {
+			buttons.addChild(button("craftsync.send", 62, b -> SyncFlows.send(this, dir, this::refresh)));
+			buttons.addChild(button("craftsync.receive", 66, b -> SyncFlows.receive(this, dir, this::refresh)));
+			buttons.addChild(button("craftsync.stop", 52, b -> confirmStop(name, dir)));
+		}
+		if (world.isLocked() || world.isDisabled()) {
+			buttons.visitWidgets(widget -> {
+				widget.active = false;
+				widget.setTooltip(Tooltip.create(Component.translatable("craftsync.sync.locked")));
+			});
+		}
+		rows.addChild(buttons);
+	}
+
+	private void remoteRow(GridLayout.RowHelper rows, WorldSync.RemoteWorld world, boolean here) {
+		WorldSync.Info info = world.info();
+		rows.addChild(ImageWidget.sprite(16, 16, CraftSyncClient.CLOUD));
+		rows.addChild(nameAndStatus(info.name(), here
+			? Component.translatable("craftsync.status.here")
+			: Component.translatable("craftsync.status.remote", info.host(), SyncFlows.date(info.time()))));
+		rows.addChild(here
+			? button("craftsync.copy", 62, b -> SyncFlows.copy(this, world, this::refresh))
+			: button("craftsync.get", 100, b -> SyncFlows.download(this, world, this::refresh)));
+	}
+
+	private LinearLayout nameAndStatus(String name, Component status) {
+		LinearLayout text = LinearLayout.vertical().spacing(2);
+		text.addChild(new StringWidget(Component.literal(name), font).setMaxWidth(NAME_WIDTH));
+		text.addChild(new StringWidget(status.copy().withStyle(ChatFormatting.GRAY), font).setMaxWidth(NAME_WIDTH));
+		return text;
+	}
+
+	private Button button(String key, int width, Button.OnPress onPress) {
+		return Button.builder(Component.translatable(key), onPress)
+			.width(width)
+			.tooltip(Tooltip.create(Component.translatable(key + ".tooltip")))
+			.build();
 	}
 
 	private void loadWorlds() {
@@ -172,13 +231,41 @@ final class SyncScreen extends Screen {
 		try {
 			source.loadLevelSummaries(source.findLevelCandidates()).thenAcceptAsync(list -> {
 				worlds = list.stream().sorted(Comparator.comparingLong(LevelSummary::getLastPlayed).reversed()).toList();
-				if (minecraft.gui.screen() == this) {
-					rebuildWidgets();
-				}
+				rebuildIfShown();
 			}, minecraft);
 		} catch (Exception e) {
 			CraftSyncClient.LOGGER.warn("Could not list worlds", e);
 			worlds = List.of();
+		}
+	}
+
+	private void loadRemote() {
+		if (loadingRemote) {
+			return;
+		}
+		loadingRemote = true;
+		WorldSync.IO.execute(() -> {
+			try {
+				List<WorldSync.RemoteWorld> list = WorldSync.remoteWorlds();
+				minecraft.execute(() -> {
+					remote = list;
+					loadingRemote = false;
+					rebuildIfShown();
+				});
+			} catch (Exception e) {
+				CraftSyncClient.LOGGER.warn("Could not list the worlds on GitHub", e);
+				minecraft.execute(() -> {
+					remoteError = e;
+					loadingRemote = false;
+					rebuildIfShown();
+				});
+			}
+		});
+	}
+
+	private void rebuildIfShown() {
+		if (minecraft.gui.screen() == this) {
+			rebuildWidgets();
 		}
 	}
 
@@ -259,6 +346,11 @@ final class SyncScreen extends Screen {
 
 	@Override
 	public void onClose() {
-		minecraft.gui.setScreen(parent);
+		// Opened from "create a world" because there was none: once one is downloaded, the world list is where to go.
+		if (parent instanceof CreateWorldScreen && worlds != null && !worlds.isEmpty()) {
+			minecraft.gui.setScreen(new SelectWorldScreen(new TitleScreen()));
+		} else {
+			minecraft.gui.setScreen(parent);
+		}
 	}
 }

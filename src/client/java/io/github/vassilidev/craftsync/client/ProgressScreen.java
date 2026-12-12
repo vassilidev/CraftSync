@@ -5,6 +5,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.LoadingDotsText;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 import org.jspecify.annotations.Nullable;
@@ -13,17 +14,19 @@ final class ProgressScreen extends Screen {
 	private static final int SLOW_TICKS = 15 * 20;
 
 	private final @Nullable Runnable playLocal;
+	private final @Nullable Runnable back;
 	private @Nullable Button playLocalButton;
 	private int ticks;
 
 	ProgressScreen(Component title) {
-		this(title, null);
+		this(title, null, null);
 	}
 
-	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all. */
-	ProgressScreen(Component title, @Nullable Runnable playLocal) {
+	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all; {@code back} leaves at any time. */
+	ProgressScreen(Component title, @Nullable Runnable playLocal, @Nullable Runnable back) {
 		super(title);
 		this.playLocal = playLocal;
+		this.back = back;
 	}
 
 	@Override
@@ -34,6 +37,12 @@ final class ProgressScreen extends Screen {
 				.bounds(width / 2 - 80, height / 2 + 34, 160, 20)
 				.build());
 			updatePlayLocal();
+		}
+		Runnable leave = back;
+		if (leave != null) {
+			addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> leave.run())
+				.bounds(width / 2 - 80, height / 2 + 58, 160, 20)
+				.build());
 		}
 	}
 
@@ -55,7 +64,14 @@ final class ProgressScreen extends Screen {
 
 	@Override
 	public boolean shouldCloseOnEsc() {
-		return false;
+		return back != null;
+	}
+
+	@Override
+	public void onClose() {
+		if (back != null) {
+			back.run();
+		}
 	}
 
 	@Override
