@@ -1,0 +1,140 @@
+<div align="center">
+
+<img src="src/main/resources/assets/craftsync/icon.png" width="128" alt="CraftSync icon">
+
+# CraftSync
+
+**Your singleplayer Minecraft worlds, on all your computers.**<br>
+Play on one PC, pick up on another: same map, same inventory, same everything.
+
+[![Minecraft 26.3](https://img.shields.io/badge/Minecraft-26.3-62B47A?style=for-the-badge)](https://www.minecraft.net/)
+[![Fabric](https://img.shields.io/badge/Fabric-0.19.5+-DBB68B?style=for-the-badge)](https://fabricmc.net/)
+[![Java 25](https://img.shields.io/badge/Java-25-E76F00?style=for-the-badge)](https://adoptium.net/)
+[![MIT](https://img.shields.io/badge/license-MIT-5865F2?style=for-the-badge)](LICENSE)
+
+[**Website**](https://vassilidev.github.io/CraftSync/) · [**Download**](https://github.com/vassilidev/CraftSync/releases/latest) · [**Report a bug**](https://github.com/vassilidev/CraftSync/issues/new) · [Français](https://vassilidev.github.io/CraftSync/fr/)
+
+</div>
+
+---
+
+CraftSync is a client-side Fabric mod that keeps your singleplayer worlds in sync through a **private GitHub repository** on your own account. Every time the game saves, what changed is uploaded in the background. When you open the world on another computer, the latest version comes down first, then the game starts.
+
+No USB stick, no folder to copy, no git to install.
+
+## 🎮 How it works
+
+| | Step | What you do |
+|:-:|---|---|
+| **1** | 🔑 **Connect GitHub** | In the Singleplayer menu, click the ☁ cloud at the top. The mod walks you through it, once per computer. |
+| **2** | ☁️ **Pick your worlds** | Click **Sync** next to a world. A small cloud shows up next to its name. |
+| **3** | ⛏️ **Play** | That's it. On your other computer, click **Get a world** and play. |
+
+## ✨ Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**🪄 Invisible**
+- Uploads on every save: autosave, pause menu, quitting
+- Only changed files are sent
+- A small spinning cloud while it uploads, nothing else
+
+</td>
+<td width="50%" valign="top">
+
+**🧱 Identical everywhere**
+- Map, chests, inventory, XP, advancements, stats
+- Snapshot taken right after a full save, never a half-written file
+- Distant Horizons cache is skipped, it rebuilds itself
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🛡️ Nothing lost**
+- Still open on the other computer? You get a warning first
+- Played on both? Keep this one, the other one, or both
+- Your last 10 sessions stay as restore points
+- Offline? Play anyway, it uploads next time
+
+</td>
+<td valign="top">
+
+**🔐 Private**
+- Worlds live in a private `craftsync-worlds` repository on **your** account
+- The mod creates it on first login
+- Your login token stays on your computer
+
+</td>
+</tr>
+</table>
+
+## 📦 Install
+
+You need **Minecraft 26.3**, **[Fabric Loader](https://fabricmc.net/use/installer/) 0.19.5+** and **[Fabric API](https://modrinth.com/mod/fabric-api)**.
+
+1. Download `craftsync-<version>.jar` from the [latest release](https://github.com/vassilidev/CraftSync/releases/latest) and drop it into your `mods` folder.
+2. Start the game, open **Singleplayer** and click the cloud. No world yet? The cloud is in the top right of the **Create World** screen.
+3. The first time, the in-game guide helps you create a small GitHub app (about two minutes) and log in. Use the same Client ID on all your computers.
+
+<details>
+<summary><b>Why a GitHub app?</b></summary>
+<br>
+
+Logging in uses GitHub's device flow: the mod shows a code, you approve it on github.com, and the mod never sees your password. The app belongs to you, so nobody else's credentials are involved. You can revoke access at any time in your GitHub settings, under **Applications**.
+</details>
+
+## ❓ FAQ
+
+<details>
+<summary><b>What if I play on both computers at once?</b></summary>
+<br>
+
+The mod tells you the world is open elsewhere. If you play anyway, the two games split, and next time you open the world you choose which one to keep, or keep both.
+</details>
+
+<details>
+<summary><b>How much space does it use on GitHub?</b></summary>
+<br>
+
+Roughly the size of the world, plus what changed in your last 10 sessions. GitHub recommends staying under 1 GB per repository, which is plenty for a typical survival world.
+</details>
+
+<details>
+<summary><b>Can I roll back to an older version?</b></summary>
+<br>
+
+The last 10 sessions are kept in the repository history. There's no in-game button for it yet, so for now it's done from GitHub.
+</details>
+
+<details>
+<summary><b>Under the hood</b></summary>
+<br>
+
+- Each world is a `worlds/<name>` branch of your private repository, and each play session becomes a single commit, so saves from the same session replace each other instead of piling up.
+- Transfers use git over HTTPS ([JGit](https://github.com/eclipse-jgit/jgit) is bundled) with a conditional push: GitHub rejects it if the other computer uploaded in the meantime, so conflicts are always caught.
+- Right after a save, chunks are flushed to disk and changed files are copied before the game resumes. The upload then runs on a background thread.
+- Downloads land in a temporary folder first, so a dropped connection never leaves a half-updated world.
+</details>
+
+## 🛠️ Building from source
+
+```bash
+./gradlew build       # jar in build/libs/
+./gradlew runClient   # dev client with the mod
+```
+
+Requires Java 25. To skip the in-game setup in your own builds, put your OAuth app's Client ID in a git-ignored `local.properties`:
+
+```properties
+github_client_id=Ov23li...
+```
+
+## 📄 License
+
+[MIT](LICENSE). Pull requests and bug reports are welcome.
+
+<sub>CraftSync is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.</sub>

@@ -1,0 +1,32 @@
+{
+	"schemaVersion": 1,
+	"id": "craftsync",
+	"version": "${version}",
+	"name": "CraftSync",
+	"description": "Your singleplayer worlds, on all your computers. Synced through a private GitHub repository.",
+	"authors": ["vassilidev"],
+	"contact": {
+		"sources": "https://github.com/vassilidev/CraftSync"
+	},
+	"license": "MIT",
+	"icon": "assets/craftsync/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["io.github.vassilidev.craftsync.client.CraftSyncClient"]
+	},
+	"mixins": [
+		{
+			"config": "craftsync.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=${loader_version}",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	},
+	"custom": {
+		"craftsync:client_id": "${client_id}"
+	}
+}

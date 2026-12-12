@@ -1,0 +1,286 @@
+package io.github.vassilidev.craftsync.client;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.function.BooleanSupplier;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.network.chat.Component;
+import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import org.jspecify.annotations.Nullable;
+
+final class Account {
+	static final String REPO_NAME = "craftsync-worlds";
+
+	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
+	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
+	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+	private static final HttpClient HTTP = HttpClient.newBuilder()
+		.connectTimeout(Duration.ofSeconds(15))
+		.followRedirects(HttpClient.Redirect.NORMAL)
+		.build();
+
+	record Saved(String token, String login) {}
+
+	record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
+
+	private static volatile @Nullable Saved current = load();
+
+	private Account() {}
+
+	static boolean connected() {
+		return current != null;
+	}
+
+	static String login() {
+		return current.login();
+	}
+
+	static String remoteUrl() {
+		return "https://github.com/" + current.login() + "/" + REPO_NAME + ".git";
+	}
+
+	static CredentialsProvider credentials() {
+		return new UsernamePasswordCredentialsProvider("x-access-token", current.token());
+	}
+
+	static boolean hasClientId() {
+		return !clientId().isBlank();
+	}
+
+	static boolean looksLikeClientId(String value) {
+		return value.strip().matches("[A-Za-z0-9.]{16,40}");
+	}
+
+	static void setClientId(String value) throws IOException {
+		Files.writeString(CLIENT_ID_FILE, value.strip());
+	}
+
+	private static String builtInClientId() {
+		return FabricLoader.getInstance().getModContainer(CraftSyncClient.MOD_ID)
+			.map(mod -> mod.getMetadata().getCustomValue("craftsync:client_id"))
+			.map(value -> value.getAsString())
+			.orElse("");
+	}
+
+	private static String clientId() {
+		String builtIn = builtInClientId();
+		if (!builtIn.isBlank()) {
+			return builtIn;
+		}
+		try {
+			return Files.exists(CLIENT_ID_FILE) ? Files.readString(CLIENT_ID_FILE).strip() : "";
+		} catch (IOException e) {
+			return "";
+		}
+	}
+
+	static DeviceCode startLogin() throws IOException {
+		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + "&scope=repo"), HttpResponse.BodyHandlers.ofString());
+		JsonObject o = response.statusCode() < 300 ? JsonParser.parseString(response.body()).getAsJsonObject() : null;
+		if (o == null || o.has("error")) {
+			// Unknown id or device flow not enabled: drop a pasted id so the setup guide shows up again.
+			if (builtInClientId().isBlank()) {
+				Files.deleteIfExists(CLIENT_ID_FILE);
+			}
+			throw new SyncException(Component.translatable("craftsync.login.bad_client_id"), true);
+		}
+		return new DeviceCode(o.get("device_code").getAsString(), o.get("user_code").getAsString(), o.get("verification_uri").getAsString(), o.get("interval").getAsInt());
+	}
+
+	static boolean finishLogin(DeviceCode code, BooleanSupplier cancelled) throws IOException {
+		int interval = code.interval();
+		String token = null;
+		while (token == null) {
+			sleep(interval);
+			if (cancelled.getAsBoolean()) {
+				return false;
+			}
+			JsonObject o = form("https://github.com/login/oauth/access_token",
+				"client_id=" + enc(clientId()) + "&device_code=" + enc(code.deviceCode()) + "&grant_type=urn:ietf:params:oauth:grant-type:device_code");
+			if (o.has("access_token")) {
+				token = o.get("access_token").getAsString();
+			} else {
+				switch (o.get("error").getAsString()) {
+					case "authorization_pending" -> {}
+					case "slow_down" -> interval = o.has("interval") ? o.get("interval").getAsInt() : interval + 5;
+					default -> throw new IOException(o.get("error_description").getAsString());
+				}
+			}
+		}
+
+		String login = api(token, "GET", "/user", null).get("login").getAsString();
+		ensureRepo(token, login);
+		Saved saved = new Saved(token, login);
+		Files.writeString(FILE, GSON.toJson(saved));
+		current = saved;
+		return true;
+	}
+
+	static void logout() throws IOException {
+		Files.deleteIfExists(FILE);
+		current = null;
+	}
+
+	static byte @Nullable [] readFile(String branch, String path) throws IOException {
+		HttpRequest request = request(current.token(), "/repos/" + current.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(branch))
+			.header("Accept", "application/vnd.github.raw")
+			.GET()
+			.build();
+		HttpResponse<byte[]> response = send(request, HttpResponse.BodyHandlers.ofByteArray());
+		if (response.statusCode() == 404) {
+			return null;
+		}
+		check(response.statusCode(), path);
+		return response.body();
+	}
+
+	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. */
+	static void pruneHistory(String branch, int keep) throws IOException {
+		String token = current.token();
+		String repo = "/repos/" + current.login() + "/" + REPO_NAME;
+		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (keep + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
+		if (commits.size() <= keep) {
+			return;
+		}
+		String parent = null;
+		for (int i = keep - 1; i >= 0; i--) {
+			JsonObject old = commits.get(i).getAsJsonObject().getAsJsonObject("commit");
+			JsonObject body = new JsonObject();
+			body.addProperty("message", old.get("message").getAsString());
+			body.addProperty("tree", old.getAsJsonObject("tree").get("sha").getAsString());
+			JsonArray parents = new JsonArray();
+			if (parent != null) {
+				parents.add(parent);
+			}
+			body.add("parents", parents);
+			parent = call(token, "POST", repo + "/git/commits", body).getAsJsonObject().get("sha").getAsString();
+		}
+		String head = commits.get(0).getAsJsonObject().get("sha").getAsString();
+		String now = call(token, "GET", repo + "/git/ref/heads/" + branch, null).getAsJsonObject().getAsJsonObject("object").get("sha").getAsString();
+		// Only rewrite if nobody pushed in the meantime; a push landing between these two calls is unlikely enough here.
+		if (now.equals(head)) {
+			JsonObject move = new JsonObject();
+			move.addProperty("sha", parent);
+			move.addProperty("force", true);
+			call(token, "PATCH", repo + "/git/refs/heads/" + branch, move);
+		}
+	}
+
+	private static void ensureRepo(String token, String login) throws IOException {
+		HttpResponse<String> repo = send(request(token, "/repos/" + login + "/" + REPO_NAME).GET().build(), HttpResponse.BodyHandlers.ofString());
+		if (repo.statusCode() == 404) {
+			JsonObject body = new JsonObject();
+			body.addProperty("name", REPO_NAME);
+			body.addProperty("private", true);
+			body.addProperty("auto_init", true);
+			body.addProperty("description", "Minecraft worlds synced by CraftSync");
+			api(token, "POST", "/user/repos", body);
+		} else {
+			check(repo.statusCode(), REPO_NAME);
+		}
+	}
+
+	private static JsonObject api(String token, String method, String path, @Nullable JsonObject body) throws IOException {
+		return call(token, method, path, body).getAsJsonObject();
+	}
+
+	private static JsonElement call(String token, String method, String path, @Nullable JsonObject body) throws IOException {
+		HttpRequest request = request(token, path)
+			.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body.toString()))
+			.build();
+		HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString());
+		check(response.statusCode(), path);
+		return JsonParser.parseString(response.body());
+	}
+
+	private static HttpRequest.Builder request(String token, String path) {
+		return HttpRequest.newBuilder(URI.create("https://api.github.com" + path))
+			.timeout(Duration.ofMinutes(2))
+			.header("Authorization", "Bearer " + token)
+			.header("Accept", "application/vnd.github+json")
+			.header("X-GitHub-Api-Version", "2022-11-28")
+			.header("User-Agent", "CraftSync");
+	}
+
+	private static JsonObject form(String url, String body) throws IOException {
+		HttpResponse<String> response = send(formRequest(url, body), HttpResponse.BodyHandlers.ofString());
+		check(response.statusCode(), url);
+		return JsonParser.parseString(response.body()).getAsJsonObject();
+	}
+
+	private static HttpRequest formRequest(String url, String body) {
+		return HttpRequest.newBuilder(URI.create(url))
+			.timeout(Duration.ofSeconds(30))
+			.header("Accept", "application/json")
+			.header("Content-Type", "application/x-www-form-urlencoded")
+			.POST(HttpRequest.BodyPublishers.ofString(body))
+			.build();
+	}
+
+	private static <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) throws IOException {
+		try {
+			return HTTP.send(request, handler);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new InterruptedIOException();
+		}
+	}
+
+	private static void check(int status, String what) throws IOException {
+		if (status == 401) {
+			throw expired();
+		}
+		if (status >= 300) {
+			throw new IOException("GitHub answered " + status + " for " + what);
+		}
+	}
+
+	/** Forgets a token GitHub no longer accepts, so the menu offers to log in again. */
+	static SyncException expired() {
+		current = null;
+		try {
+			Files.deleteIfExists(FILE);
+		} catch (IOException e) {
+			CraftSyncClient.LOGGER.warn("Could not delete {}", FILE, e);
+		}
+		return new SyncException(Component.translatable("craftsync.error.session"), true);
+	}
+
+	private static void sleep(int seconds) throws InterruptedIOException {
+		try {
+			Thread.sleep(seconds * 1000L);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new InterruptedIOException();
+		}
+	}
+
+	private static String enc(String value) {
+		return URLEncoder.encode(value, StandardCharsets.UTF_8);
+	}
+
+	private static @Nullable Saved load() {
+		try {
+			return Files.exists(FILE) ? GSON.fromJson(Files.readString(FILE), Saved.class) : null;
+		} catch (IOException | RuntimeException e) {
+			CraftSyncClient.LOGGER.warn("Ignoring unreadable {}", FILE, e);
+			return null;
+		}
+	}
+}

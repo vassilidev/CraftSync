@@ -1,0 +1,50 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+def localProps = new Properties()
+if (file('local.properties').exists()) {
+	file('local.properties').withInputStream { localProps.load(it) }
+}
+
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		"craftsync" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	include(implementation("org.eclipse.jgit:org.eclipse.jgit:${project.jgit_version}"))
+	include("com.googlecode.javaewah:JavaEWAH:${project.javaewah_version}")
+}
+
+processResources {
+	def props = [
+		version: project.version,
+		loader_version: project.loader_version,
+		client_id: localProps.getProperty('github_client_id', '')
+	]
+	inputs.properties props
+
+	filesMatching("fabric.mod.json") {
+		expand props
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}

@@ -1,0 +1,12 @@
+{
+	"required": true,
+	"package": "io.github.vassilidev.craftsync.client.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"WorldListEntryMixin",
+		"WorldOpenFlowsMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}
