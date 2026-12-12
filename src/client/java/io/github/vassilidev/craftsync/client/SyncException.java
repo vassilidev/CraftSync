@@ -3,14 +3,23 @@ package io.github.vassilidev.craftsync.client;
 import java.io.IOException;
 import net.minecraft.network.chat.Component;
 
-/** A failure explained in words a player understands; {@code fixInMenu} means the CraftSync menu can solve it (login, setup). */
+/** A failure explained in words a player understands, with the next step that can actually help. */
 final class SyncException extends IOException {
-	final Component text;
-	final boolean fixInMenu;
+	enum Next {
+		/** Trying again can work (network hiccup, expired login code). */
+		RETRY,
+		/** The CraftSync menu solves it (setup, login). */
+		FIX_IN_MENU,
+		/** Retrying the same thing can't help: go back and start over. */
+		BACK
+	}
 
-	SyncException(Component text, boolean fixInMenu) {
+	final Component text;
+	final Next next;
+
+	SyncException(Component text, Next next) {
 		super(text.getString());
 		this.text = text;
-		this.fixInMenu = fixInMenu;
+		this.next = next;
 	}
 }

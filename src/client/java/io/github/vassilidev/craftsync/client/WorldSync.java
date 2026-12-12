@@ -6,23 +6,30 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.text.Normalizer;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,6 +49,7 @@ import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.ProgressMonitor;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
@@ -58,6 +66,9 @@ import org.jspecify.annotations.Nullable;
 
 final class WorldSync {
 	static final String STATE = "craftsync.local.json";
+	private static final String PAUSED = STATE + ".off";
+	private static final String ASIDE = STATE + ".aside";
+	private static final String JOURNAL = STATE + ".journal";
 	static final String INFO = "craftsync.json";
 	static final String BRANCH_PREFIX = "worlds/";
 
@@ -65,6 +76,8 @@ final class WorldSync {
 	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
 	private static final long MIN_SNAPSHOT_GAP_MS = 60 * 1000;
 	private static final long GC_EVERY_MS = 24 * 60 * 60 * 1000;
+	// Seconds without any network progress before giving up; without it a stalled connection hangs forever.
+	private static final int TIMEOUT_S = 60;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final Path HOME = FabricLoader.getInstance().getGameDir().resolve("craftsync");
 
@@ -83,6 +96,8 @@ final class WorldSync {
 		String branch;
 		String name;
 		@Nullable String commit;
+		// Commit being pushed: if GitHub took it but the reply got lost, this still proves it came from here.
+		@Nullable String pending;
 		Map<String, FileMeta> files = new TreeMap<>();
 	}
 
@@ -106,6 +121,7 @@ final class WorldSync {
 		Map<String, FileMeta> manifest;
 		volatile boolean busy = true;
 		volatile boolean broken;
+		boolean warnedUnreadable;
 		long lastSnapshot;
 
 		Session(Path world, State state) {
@@ -116,6 +132,8 @@ final class WorldSync {
 	}
 
 	private static volatile @Nullable Session session;
+	private static volatile boolean closing;
+	static volatile boolean finishing;
 	private static @Nullable Repository repo;
 	private static @Nullable String pcId;
 	private static @Nullable String host;
@@ -127,32 +145,46 @@ final class WorldSync {
 	}
 
 	static @Nullable State state(Path world) {
+		return read(world.resolve(STATE));
+	}
+
+	/** Branch of a world that is synced or was synced before, so it never shows up as a world to download. */
+	static @Nullable String knownBranch(Path world) {
+		State state = isSynced(world) ? state(world) : read(world.resolve(PAUSED));
+		return state == null ? null : state.branch;
+	}
+
+	private static @Nullable State read(Path file) {
 		try {
-			return isSynced(world) ? GSON.fromJson(Files.readString(world.resolve(STATE)), State.class) : null;
+			return Files.exists(file) ? GSON.fromJson(Files.readString(file), State.class) : null;
 		} catch (IOException | RuntimeException e) {
-			CraftSyncClient.LOGGER.warn("Unreadable sync state in {}", world, e);
+			CraftSyncClient.LOGGER.warn("Unreadable sync state {}", file, e);
 			return null;
 		}
 	}
 
 	private static void save(Path world, State state) throws IOException {
-		Files.writeString(world.resolve(STATE), GSON.toJson(state));
+		Path tmp = world.resolve(STATE + ".tmp");
+		Files.writeString(tmp, GSON.toJson(state));
+		Files.move(tmp, world.resolve(STATE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 	}
 
+	/** Stops syncing but keeps the state aside, so turning sync back on continues the same branch. */
 	static void unlink(Path world) throws IOException {
-		Files.deleteIfExists(world.resolve(STATE));
+		Files.move(world.resolve(STATE), world.resolve(PAUSED), StandardCopyOption.REPLACE_EXISTING);
 	}
 
 	static boolean excluded(String path) {
 		String name = path.substring(path.lastIndexOf('/') + 1);
 		return path.equals("session.lock")
 			|| path.equals(INFO)
-			|| name.equals(STATE)
+			|| path.startsWith(STATE)
 			|| name.startsWith("DistantHorizons")
 			|| name.equals(".DS_Store");
 	}
 
 	static Map<String, long[]> scan(Path world) throws IOException {
+		recover(world);
 		Map<String, long[]> files = new TreeMap<>();
 		Files.walkFileTree(world, new SimpleFileVisitor<>() {
 			@Override
@@ -165,8 +197,12 @@ final class WorldSync {
 			}
 
 			@Override
-			public FileVisitResult visitFileFailed(Path file, IOException e) {
-				return FileVisitResult.CONTINUE;
+			public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
+				// A file that vanished mid-scan is fine; one we can't read must not be mistaken for a deletion.
+				if (e instanceof NoSuchFileException) {
+					return FileVisitResult.CONTINUE;
+				}
+				throw e;
 			}
 		});
 		return files;
@@ -220,6 +256,20 @@ final class WorldSync {
 		return out;
 	}
 
+	private static Map<String, String> names(Map<String, ObjectId> files) {
+		Map<String, String> out = new TreeMap<>();
+		files.forEach((path, id) -> out.put(path, id.name()));
+		return out;
+	}
+
+	/** True when the remote holds something this computer never had: uploading over it would erase another computer's game. */
+	private static boolean movedElsewhere(State state, ObjectId head, Map<String, String> remote) {
+		// Contents are compared too: pruning the history rewrites commit ids without changing any file.
+		return !head.name().equals(state.commit)
+			&& !head.name().equals(state.pending)
+			&& !sameContent(state.files, remote);
+	}
+
 	static Check check(Path world) throws Exception {
 		State state = state(world);
 		ObjectId head = remoteHead(state.branch);
@@ -234,12 +284,15 @@ final class WorldSync {
 			return new Check(Plan.DOWNLOAD, commit, info);
 		}
 
-		Map<String, String> remote = new TreeMap<>();
-		readTree(commit).forEach((path, id) -> remote.put(path, id.name()));
+		Map<String, String> remote = names(readTree(commit));
 		if (sameContent(local, remote)) {
 			state.commit = head.name();
 			state.files = local;
 			save(world, state);
+			return new Check(Plan.PLAY, null, info);
+		}
+		if (!movedElsewhere(state, head, remote)) {
+			// Only this computer's own progress is new: it goes up at the next save.
 			return new Check(Plan.PLAY, null, info);
 		}
 		return new Check(Plan.CONFLICT, commit, info);
@@ -257,14 +310,18 @@ final class WorldSync {
 
 	private static void downloadFiles(Path world, State state, RevCommit head) throws Exception {
 		Map<String, ObjectId> remote = readTree(head);
+		if (!remote.containsKey("level.dat")) {
+			throw new SyncException(Component.translatable("craftsync.error.incomplete"), SyncException.Next.BACK);
+		}
 		Files.createDirectories(world);
 		Map<String, FileMeta> local = manifest(world, state.files);
 
 		List<String> todo = remote.keySet().stream()
 			.filter(path -> local.get(path) == null || !local.get(path).sha().equals(remote.get(path).name()))
 			.toList();
+		List<String> gone = local.keySet().stream().filter(path -> !remote.containsKey(path)).toList();
 
-		// Everything lands in a temp folder first so a failed download never leaves a half-written world.
+		// Everything lands in a temp folder first so a failed download never touches the world.
 		Path tmp = HOME.resolve("download");
 		deleteTree(tmp);
 		Repository repo = repo();
@@ -276,16 +333,7 @@ final class WorldSync {
 				repo.open(remote.get(todo.get(i)), Constants.OBJ_BLOB).copyTo(os);
 			}
 		}
-		for (String path : todo) {
-			Path target = world.resolve(path);
-			Files.createDirectories(target.getParent());
-			Files.move(tmp.resolve(path), target, StandardCopyOption.REPLACE_EXISTING);
-		}
-		for (String path : local.keySet()) {
-			if (!remote.containsKey(path)) {
-				Files.deleteIfExists(world.resolve(path));
-			}
-		}
+		swapIn(world, tmp, todo, gone);
 		deleteTree(tmp);
 
 		Map<String, FileMeta> files = new TreeMap<>();
@@ -298,6 +346,62 @@ final class WorldSync {
 		save(world, state);
 	}
 
+	/**
+	 * Moves downloaded files into the world. Replaced files wait in a folder inside the world and a journal lists the files
+	 * that didn't exist before, so a failure, or even a crash, can always put the world back exactly as it was.
+	 */
+	private static void swapIn(Path world, Path downloaded, List<String> todo, List<String> gone) throws IOException {
+		recover(world);
+		Path aside = world.resolve(ASIDE);
+		Files.write(world.resolve(JOURNAL), todo.stream().filter(path -> !Files.exists(world.resolve(path))).toList());
+		try {
+			for (String path : Stream.concat(todo.stream(), gone.stream()).toList()) {
+				Path current = world.resolve(path);
+				if (Files.exists(current)) {
+					Path keep = aside.resolve(path);
+					Files.createDirectories(keep.getParent());
+					Files.move(current, keep);
+				}
+			}
+			for (String path : todo) {
+				Path target = world.resolve(path);
+				Files.createDirectories(target.getParent());
+				Files.move(downloaded.resolve(path), target);
+			}
+		} catch (IOException e) {
+			recover(world);
+			throw e;
+		}
+		// Deleting the journal is the commit point: from here on the new version is the world.
+		Files.delete(world.resolve(JOURNAL));
+		deleteTree(aside);
+	}
+
+	/** Undoes an interrupted {@link #swapIn}: new files go away, the files set aside come back. */
+	static void recover(Path world) throws IOException {
+		Path journal = world.resolve(JOURNAL);
+		Path aside = world.resolve(ASIDE);
+		if (!Files.exists(journal)) {
+			deleteTree(aside);
+			return;
+		}
+		CraftSyncClient.LOGGER.warn("Restoring {} after an interrupted download", world);
+		for (String created : Files.readAllLines(journal)) {
+			Files.deleteIfExists(world.resolve(created));
+		}
+		if (Files.exists(aside)) {
+			try (Stream<Path> files = Files.walk(aside)) {
+				for (Path file : files.filter(Files::isRegularFile).toList()) {
+					Path target = world.resolve(aside.relativize(file).toString());
+					Files.createDirectories(target.getParent());
+					Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+				}
+			}
+		}
+		Files.delete(journal);
+		deleteTree(aside);
+	}
+
 	/** Uploads the closed world as a new commit on top of {@code head}: used to enable sync and to keep the local copy in a conflict. */
 	static void uploadClosedWorld(Path world, State state, @Nullable RevCommit head) throws Exception {
 		Session s = new Session(world, state);
@@ -305,10 +409,29 @@ final class WorldSync {
 		s.last = head;
 		s.manifest = Map.of();
 		Map<String, long[]> scan = scan(world);
-		push(s, scan, scan.keySet(), world, false);
+		if (!push(s, scan, scan.keySet(), world, false)) {
+			throw new SyncException(Component.translatable("craftsync.error.moved"), SyncException.Next.BACK);
+		}
+	}
+
+	/** Writes a commit's files into a new folder, without any sync state: used to keep the version not chosen in a conflict. */
+	static void extract(RevCommit commit, Path target) throws Exception {
+		Repository repo = repo();
+		for (Map.Entry<String, ObjectId> e : readTree(commit).entrySet()) {
+			Path out = target.resolve(e.getKey());
+			Files.createDirectories(out.getParent());
+			try (OutputStream os = Files.newOutputStream(out)) {
+				repo.open(e.getValue(), Constants.OBJ_BLOB).copyTo(os);
+			}
+		}
 	}
 
 	static void enable(Path world, String name) throws Exception {
+		if (Files.exists(world.resolve(PAUSED))) {
+			// Synced before: pick up the same branch again, the next opening brings both sides together.
+			Files.move(world.resolve(PAUSED), world.resolve(STATE));
+			return;
+		}
 		State state = new State();
 		state.name = name;
 		state.branch = BRANCH_PREFIX + slug(name) + "-" + UUID.randomUUID().toString().substring(0, 6);
@@ -331,7 +454,7 @@ final class WorldSync {
 	static void clone(Path world, RemoteWorld remote) throws Exception {
 		ObjectId head = remoteHead(remote.branch());
 		if (head == null) {
-			throw new SyncException(Component.translatable("craftsync.error.world_gone"), false);
+			throw new SyncException(Component.translatable("craftsync.error.world_gone"), SyncException.Next.BACK);
 		}
 		State state = new State();
 		state.branch = remote.branch();
@@ -348,28 +471,46 @@ final class WorldSync {
 		session = s;
 		IO.execute(() -> {
 			try {
-				try {
-					Account.pruneHistory(state.branch, KEEP);
-				} catch (IOException e) {
-					CraftSyncClient.LOGGER.warn("History cleanup skipped", e);
-				}
 				ObjectId head = remoteHead(state.branch);
 				if (head == null) {
-					// The branch is gone from GitHub: everything has to be sent again.
+					// The branch is gone from GitHub (deleted, or another account): the first save sends the whole world.
 					s.manifest = Map.of();
+					return;
 				}
-				s.base = head == null ? null : fetch(state.branch, head);
-				Map<String, ObjectId> files = s.base == null ? new TreeMap<>() : readTree(s.base);
+				s.base = fetch(state.branch, head);
+				Info info = readInfo(s.base);
+				// Pruning rewrites the branch, so only do it while no other computer is in this world and could push.
+				if ((info == null || !info.openElsewhere()) && prune(state.branch)) {
+					head = remoteHead(state.branch);
+					s.base = fetch(state.branch, head);
+				}
+				Map<String, ObjectId> files = readTree(s.base);
+				if (movedElsewhere(state, head, names(files))) {
+					// The world was opened without the latest version (offline, or "play anyway"): never upload over it.
+					s.broken = true;
+					CraftSyncClient.toast("craftsync.toast.conflict_later");
+					return;
+				}
+				boolean recorded = sameContent(state.files, names(files));
 				ObjectId commit;
 				try (ObjectInserter ins = repo().newObjectInserter()) {
 					files.put(INFO, insertInfo(ins, state.name, true));
 					commit = insertCommit(ins, writeTree(ins, files), s.base, "▶ " + host());
 					ins.flush();
 				}
+				state.pending = commit.name();
+				save(world, state);
 				if (pushRef(state.branch, commit, head)) {
 					s.last = commit;
+					// The head was our own unconfirmed push: keep it marked as ours until a real snapshot is recorded.
+					if (recorded) {
+						state.commit = commit.name();
+						state.pending = null;
+					}
+					save(world, state);
 				} else {
 					s.broken = true;
+					CraftSyncClient.toast("craftsync.toast.conflict_later");
 				}
 			} catch (Exception e) {
 				s.broken = true;
@@ -379,6 +520,17 @@ final class WorldSync {
 				s.busy = false;
 			}
 		});
+	}
+
+	private static boolean prune(String branch) throws SyncException {
+		try {
+			return Account.pruneHistory(branch, KEEP);
+		} catch (SyncException e) {
+			throw e;
+		} catch (IOException e) {
+			CraftSyncClient.LOGGER.warn("History cleanup skipped", e);
+			return false;
+		}
 	}
 
 	/** Called on the server thread after every save; vanilla autosaves don't flush chunk IO, so we force one. */
@@ -396,7 +548,7 @@ final class WorldSync {
 		s.busy = true;
 		s.lastSnapshot = System.currentTimeMillis();
 		try {
-			// Copy what changed while the server thread is blocked: nothing can write to the world during the copy.
+			// Copy what changed while the server thread is blocked: the game itself can't write to the world during the copy.
 			Map<String, long[]> scan = scan(s.world);
 			Set<String> changed = changedSince(scan, s.manifest);
 			Path stage = HOME.resolve("staging");
@@ -406,9 +558,19 @@ final class WorldSync {
 				Files.createDirectories(target.getParent());
 				Files.copy(s.world.resolve(path), target, StandardCopyOption.COPY_ATTRIBUTES);
 			}
+			// Some region files (points of interest) are still written by a background worker after the save returns.
+			// If one moved while we copied, the copy may be torn: skip this snapshot and take the next one.
+			if (!unchanged(s.world, scan, changed)) {
+				s.busy = false;
+				s.lastSnapshot = 0;
+				return;
+			}
 			IO.execute(() -> {
 				try {
-					push(s, scan, changed, stage, true);
+					if (!push(s, scan, changed, stage, true)) {
+						s.broken = true;
+						CraftSyncClient.toast("craftsync.toast.conflict_later");
+					}
 				} catch (Exception e) {
 					CraftSyncClient.LOGGER.warn("Autosave upload failed, will retry at next save", e);
 				} finally {
@@ -418,30 +580,67 @@ final class WorldSync {
 		} catch (IOException e) {
 			s.busy = false;
 			CraftSyncClient.LOGGER.warn("Could not snapshot world", e);
+			if (!s.warnedUnreadable && warnIfUnreadable(e)) {
+				s.warnedUnreadable = true;
+			}
 		}
+	}
+
+	/** A locked or forbidden file blocks every upload of the world, so the player has to know which one. */
+	private static boolean warnIfUnreadable(Exception e) {
+		if (e instanceof FileSystemException fs && !(e instanceof NoSuchFileException) && fs.getFile() != null) {
+			CraftSyncClient.toast("craftsync.toast.unreadable", Path.of(fs.getFile()).getFileName().toString());
+			return true;
+		}
+		return false;
+	}
+
+	private static boolean unchanged(Path world, Map<String, long[]> scan, Set<String> paths) throws IOException {
+		for (String path : paths) {
+			BasicFileAttributes attrs = Files.readAttributes(world.resolve(path), BasicFileAttributes.class);
+			long[] before = scan.get(path);
+			if (attrs.size() != before[0] || attrs.lastModifiedTime().toMillis() != before[1]) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	static void end() {
 		Session s = session;
 		session = null;
-		if (s == null) {
-			return;
-		}
-		IO.execute(() -> {
-			try {
-				if (!s.broken && s.last != null) {
-					Map<String, long[]> scan = scan(s.world);
-					push(s, scan, changedSince(scan, s.manifest), s.world, false);
+		if (s != null) {
+			// Until the final upload has read the world, it must not be opened again.
+			finishing = true;
+			IO.execute(() -> {
+				try {
+					if (!s.broken) {
+						Map<String, long[]> scan = scan(s.world);
+						if (!push(s, scan, changedSince(scan, s.manifest), s.world, false)) {
+							CraftSyncClient.toast("craftsync.toast.conflict_later");
+						}
+					}
+					if (!closing) {
+						maybeGc();
+					}
+				} catch (Exception e) {
+					CraftSyncClient.LOGGER.warn("Final upload failed", e);
+					if (!warnIfUnreadable(e)) {
+						CraftSyncClient.toast("craftsync.toast.upload_failed");
+					}
+				} finally {
+					finishing = false;
 				}
-				maybeGc();
-			} catch (Exception e) {
-				CraftSyncClient.LOGGER.warn("Final upload failed", e);
-				CraftSyncClient.toast("craftsync.toast.upload_failed");
-			}
-		});
+			});
+		}
+		if (closing) {
+			// The game is quitting: hold the server thread (vanilla shows "Saving world") until the last upload is done.
+			awaitUploads();
+		}
 	}
 
-	private static void push(Session s, Map<String, long[]> scan, Set<String> changed, Path source, boolean open) throws Exception {
+	/** Builds a commit of the world and pushes it; false when another computer pushed in between, so nothing was overwritten. */
+	private static boolean push(Session s, Map<String, long[]> scan, Set<String> changed, Path source, boolean open) throws Exception {
 		activity = Component.translatable("craftsync.activity.upload", s.state.name);
 		try {
 			Map<String, FileMeta> manifest = new TreeMap<>();
@@ -468,24 +667,40 @@ final class WorldSync {
 				ins.flush();
 			}
 
+			String unconfirmed = s.state.pending;
+			s.state.pending = commit.name();
+			save(s.world, s.state);
 			// Every save of a session replaces the previous one: one commit per session keeps the repo small.
 			if (!pushRef(s.state.branch, commit, s.last)) {
-				s.broken = true;
-				CraftSyncClient.toast("craftsync.toast.conflict_later");
-				return;
+				// GitHub may have taken our previous push even though its reply got lost. Then the remote is our own
+				// snapshot, and this newer full snapshot can safely go on top of it.
+				ObjectId head = unconfirmed == null ? null : remoteHead(s.state.branch);
+				if (head == null || !head.name().equals(unconfirmed) || !pushRef(s.state.branch, commit, head)) {
+					return false;
+				}
 			}
 			s.last = commit;
 			s.manifest = manifest;
 			s.state.commit = commit.name();
+			s.state.pending = null;
 			s.state.files = manifest;
 			save(s.world, s.state);
+			return true;
 		} finally {
 			activity = null;
 			progress = -1;
 		}
 	}
 
-	static void awaitUploads() {
+	/** Called when the game closes: with a world open, the wait happens in {@link #end()} once the server has stopped. */
+	static void onClientStopping(boolean worldOpen) {
+		closing = true;
+		if (!worldOpen) {
+			awaitUploads();
+		}
+	}
+
+	private static void awaitUploads() {
 		IO.shutdown();
 		try {
 			IO.awaitTermination(5, TimeUnit.MINUTES);
@@ -514,6 +729,7 @@ final class WorldSync {
 		Ref ref = remote(() -> Git.lsRemoteRepository()
 			.setRemote(Account.remoteUrl())
 			.setCredentialsProvider(Account.credentials())
+			.setTimeout(TIMEOUT_S)
 			.setHeads(true)
 			.callAsMap())
 			.get(Constants.R_HEADS + branch);
@@ -524,6 +740,7 @@ final class WorldSync {
 		return remote(() -> Git.lsRemoteRepository()
 			.setRemote(Account.remoteUrl())
 			.setCredentialsProvider(Account.credentials())
+			.setTimeout(TIMEOUT_S)
 			.setHeads(true)
 			.callAsMap())
 			.keySet()
@@ -531,6 +748,41 @@ final class WorldSync {
 			.map(ref -> ref.substring(Constants.R_HEADS.length()))
 			.filter(branch -> branch.startsWith(BRANCH_PREFIX))
 			.toList();
+	}
+
+	/** Feeds JGit's transfer progress into the progress bar of the CraftSync screens. */
+	private static final class Progress implements ProgressMonitor {
+		private int total;
+		private int done;
+
+		@Override
+		public void start(int totalTasks) {}
+
+		@Override
+		public void beginTask(String title, int totalWork) {
+			total = totalWork;
+			done = 0;
+			progress = totalWork > 0 ? 0 : -1;
+		}
+
+		@Override
+		public void update(int completed) {
+			done += completed;
+			if (total > 0) {
+				progress = (float) done / total;
+			}
+		}
+
+		@Override
+		public void endTask() {}
+
+		@Override
+		public boolean isCancelled() {
+			return false;
+		}
+
+		@Override
+		public void showDuration(boolean enabled) {}
 	}
 
 	private interface GitCall<T> {
@@ -559,11 +811,14 @@ final class WorldSync {
 				remote(() -> git.fetch()
 					.setRemote(Account.remoteUrl())
 					.setCredentialsProvider(Account.credentials())
+					.setTimeout(TIMEOUT_S)
+					.setProgressMonitor(new Progress())
 					.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_REMOTES + "origin/" + branch))
 					.setDepth(1)
 					.call());
 			} finally {
 				activity = previous;
+				progress = -1;
 			}
 		}
 		try (RevWalk walk = new RevWalk(repo)) {
@@ -583,6 +838,8 @@ final class WorldSync {
 			results = remote(() -> git.push()
 				.setRemote(Account.remoteUrl())
 				.setCredentialsProvider(Account.credentials())
+				.setTimeout(TIMEOUT_S)
+				.setProgressMonitor(new Progress())
 				.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_HEADS + branch))
 				.setRefLeaseSpecs(new RefLeaseSpec(Constants.R_HEADS + branch, (expected == null ? ObjectId.zeroId() : expected).name()))
 				.call());
@@ -663,25 +920,47 @@ final class WorldSync {
 		}
 		// The local cache keeps old versions of changed files; a daily gc keeps it small enough.
 		try (Git git = new Git(repo())) {
-			git.gc().setExpire(new Date()).call();
+			git.gc().setExpire(Instant.now()).call();
 		}
 		Files.writeString(stamp, "");
 	}
 
+	/** Random id of this computer, only used to tell "open elsewhere"; renewed when the game folder was copied from another machine. */
 	static synchronized String pcId() {
 		if (pcId == null) {
 			Path file = HOME.resolve("pc-id");
+			Set<String> macs = macAddresses();
 			try {
-				if (!Files.exists(file)) {
+				List<String> lines = Files.exists(file) ? Files.readAllLines(file) : List.of();
+				Set<String> known = lines.size() > 1 ? Set.of(lines.get(1).split(",")) : Set.of();
+				boolean sameMachine = lines.size() > 1 && (macs.isEmpty() ? lines.get(1).isEmpty() : macs.stream().anyMatch(known::contains));
+				if (!sameMachine) {
 					Files.createDirectories(HOME);
-					Files.writeString(file, UUID.randomUUID().toString());
+					lines = List.of(UUID.randomUUID().toString(), String.join(",", macs));
+					Files.write(file, lines);
 				}
-				pcId = Files.readString(file).trim();
+				pcId = lines.get(0).trim();
 			} catch (IOException e) {
-				pcId = "unknown";
+				pcId = UUID.randomUUID().toString();
 			}
 		}
 		return pcId;
+	}
+
+	private static Set<String> macAddresses() {
+		Set<String> macs = new TreeSet<>();
+		try {
+			for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+				byte[] mac = nic.getHardwareAddress();
+				// Locally administered addresses are random (privacy, VMs): only factory ones identify the machine.
+				if (mac != null && mac.length == 6 && (mac[0] & 0x02) == 0) {
+					macs.add(HexFormat.of().formatHex(mac));
+				}
+			}
+		} catch (IOException e) {
+			CraftSyncClient.LOGGER.warn("Could not list network interfaces", e);
+		}
+		return macs;
 	}
 
 	static synchronized String host() {
@@ -719,7 +998,7 @@ final class WorldSync {
 		try (Stream<Path> files = Files.walk(from)) {
 			for (Path p : files.toList()) {
 				String path = from.relativize(p).toString().replace('\\', '/');
-				if (path.equals("session.lock") || path.equals(STATE)) {
+				if (path.equals("session.lock") || path.startsWith(STATE)) {
 					continue;
 				}
 				Path target = to.resolve(from.relativize(p).toString());

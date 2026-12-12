@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import net.fabricmc.api.ClientModInitializer;
@@ -47,7 +48,7 @@ public class CraftSyncClient implements ClientModInitializer {
 		ServerLifecycleEvents.SERVER_STARTED.register(server -> WorldSync.begin(worldPath(server)));
 		ServerLifecycleEvents.AFTER_SAVE.register((server, flush, force) -> WorldSync.onSave(server, flush));
 		ServerLifecycleEvents.SERVER_STOPPED.register(server -> WorldSync.end());
-		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> WorldSync.awaitUploads());
+		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> WorldSync.onClientStopping(client.getSingleplayerServer() != null));
 
 		HudElementRegistry.addLast(id("activity"), (graphics, delta) -> drawActivity(graphics, false));
 
@@ -156,6 +157,12 @@ public class CraftSyncClient implements ClientModInitializer {
 		}
 		Minecraft mc = Minecraft.getInstance();
 		Path world = mc.getLevelSource().getLevelPath(levelId);
+		try {
+			WorldSync.recover(world);
+		} catch (IOException e) {
+			SyncFlows.showError(mc.gui.screen(), e, () -> flows.openWorld(levelId, onCancel));
+			return true;
+		}
 		WorldSync.State state = WorldSync.state(world);
 		if (state == null || !Account.connected()) {
 			return false;
@@ -166,15 +173,30 @@ public class CraftSyncClient implements ClientModInitializer {
 			bypassOpen = true;
 			flows.openWorld(levelId, onCancel);
 		};
-		mc.gui.setScreen(new ProgressScreen(Component.translatable("craftsync.checking", state.name)));
+		// Whichever comes first wins: the check's answer, or the player choosing to play without waiting.
+		AtomicBoolean settled = new AtomicBoolean();
+		Runnable playLocal = () -> {
+			if (settled.compareAndSet(false, true)) {
+				open.run();
+			}
+		};
+		mc.gui.setScreen(new ProgressScreen(Component.translatable("craftsync.checking", state.name), playLocal));
 		WorldSync.IO.execute(() -> {
 			try {
 				WorldSync.Check check = WorldSync.check(world);
-				mc.execute(() -> SyncFlows.resolve(parent, world, check, open));
+				mc.execute(() -> {
+					if (settled.compareAndSet(false, true)) {
+						SyncFlows.resolve(parent, world, check, open);
+					}
+				});
 			} catch (Exception e) {
 				LOGGER.warn("Sync check failed, opening the local copy", e);
-				toast(SyncFlows.isOffline(e) ? Component.translatable("craftsync.toast.offline") : SyncFlows.describe(e));
-				mc.execute(open);
+				mc.execute(() -> {
+					if (!settled.get()) {
+						toast(SyncFlows.isOffline(e) ? Component.translatable("craftsync.toast.offline") : SyncFlows.describe(e));
+					}
+					playLocal.run();
+				});
 			}
 		});
 		return true;

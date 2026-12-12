@@ -56,7 +56,7 @@ No USB stick, no folder to copy, no git to install.
 
 **🛡️ Nothing lost**
 - Still open on the other computer? You get a warning first
-- Played on both? Keep this one, the other one, or both
+- Played on both? Pick which one to continue, the other is kept as its own world
 - Your last 10 sessions stay as restore points
 - Offline? Play anyway, it uploads next time
 
@@ -93,7 +93,7 @@ Logging in uses GitHub's device flow: the mod shows a code, you approve it on gi
 <summary><b>What if I play on both computers at once?</b></summary>
 <br>
 
-The mod tells you the world is open elsewhere. If you play anyway, the two games split, and next time you open the world you choose which one to keep, or keep both.
+The mod tells you the world is open elsewhere. If you play anyway, the two games split, and next time you open the world you choose which one to continue. The other one is never deleted: it's kept as its own world in your list.
 </details>
 
 <details>

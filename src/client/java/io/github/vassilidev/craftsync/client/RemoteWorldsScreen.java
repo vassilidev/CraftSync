@@ -84,7 +84,7 @@ final class RemoteWorldsScreen extends Screen {
 			try {
 				Set<String> known;
 				try (Stream<Path> dirs = Files.isDirectory(saves) ? Files.list(saves) : Stream.empty()) {
-					known = dirs.map(WorldSync::state).filter(Objects::nonNull).map(state -> state.branch).collect(Collectors.toSet());
+					known = dirs.map(WorldSync::knownBranch).filter(Objects::nonNull).collect(Collectors.toSet());
 				}
 				List<WorldSync.RemoteWorld> list = WorldSync.remoteWorlds(known);
 				minecraft.execute(() -> {

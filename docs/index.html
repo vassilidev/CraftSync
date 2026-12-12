@@ -178,9 +178,8 @@ main { display: grid; gap: 24px; }
 	box-shadow: inset 3px 3px 0 #A5A5A5, inset -3px -4px 0 #4A4A4A;
 }
 .btn img { width: 32px; height: 32px; margin: -4px 10px -4px -6px; }
-.btn:hover { background: #7682C4; box-shadow: inset 3px 3px 0 #A7B0E8, inset -3px -4px 0 #4D578F; }
+.btn:hover { border-color: #fff; }
 .btn-play { background: #3C8527; box-shadow: inset 3px 3px 0 #6CC349, inset -3px -4px 0 #27621A; }
-.btn-play:hover { background: #479A30; box-shadow: inset 3px 3px 0 #82D85E, inset -3px -4px 0 #2D6F1E; }
 .btn-wide { width: 100%; }
 
 /* News post */
@@ -277,6 +276,7 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 	align-items: center;
 	justify-content: center;
 	gap: 8px;
+	padding: 12px;
 	color: #fff;
 	text-align: center;
 	background: linear-gradient(rgba(0, 0, 0, .58), rgba(0, 0, 0, .58)), url(img/dirt.png) 0 0 / 48px;
@@ -507,7 +507,7 @@ details p { margin: 0 0 14px 38px !important; }
 					<figcaption><b>Next day, on the laptop.</b> You open the world. Last night's version comes down, then the game starts right where you left off.</figcaption>
 				</figure>
 			</div>
-			<p class="note">Still open on the other computer? The mod warns you first. Played on both without syncing? You choose: this computer's version, the other one's, or keep both.</p>
+			<p class="note">Still open on the other computer? The mod warns you first. Played on both without syncing? You pick which one to continue, and the other is kept as its own world.</p>
 		</section>
 
 		<section class="gui" id="features" aria-labelledby="features-title">
@@ -534,7 +534,7 @@ details p { margin: 0 0 14px 38px !important; }
 			<h2 id="faq-title">Frequently asked questions</h2>
 			<details>
 				<summary>What if I play on both computers at once?</summary>
-				<p>The mod tells you the world is open elsewhere. If you play anyway, the two games split: next time you open the world, you pick which one to keep, or keep both.</p>
+				<p>The mod tells you the world is open elsewhere. If you play anyway, the two games split: next time you open the world, you pick which one to continue. The other one is never deleted: it's kept as its own world in your list.</p>
 			</details>
 			<details>
 				<summary>Can I play offline?</summary>

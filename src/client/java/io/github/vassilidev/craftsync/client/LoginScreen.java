@@ -46,7 +46,8 @@ final class LoginScreen extends Screen {
 	}
 
 	private void start() {
-		WorldSync.IO.execute(() -> {
+		// Its own thread: waiting for the player to approve can take minutes and must not hold up world uploads.
+		Thread.ofPlatform().daemon().name("CraftSync login").start(() -> {
 			try {
 				Account.DeviceCode c = Account.startLogin();
 				code = c;

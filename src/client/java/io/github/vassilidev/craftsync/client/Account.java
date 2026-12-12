@@ -98,7 +98,7 @@ final class Account {
 			if (builtInClientId().isBlank()) {
 				Files.deleteIfExists(CLIENT_ID_FILE);
 			}
-			throw new SyncException(Component.translatable("craftsync.login.bad_client_id"), true);
+			throw new SyncException(Component.translatable("craftsync.login.bad_client_id"), SyncException.Next.FIX_IN_MENU);
 		}
 		return new DeviceCode(o.get("device_code").getAsString(), o.get("user_code").getAsString(), o.get("verification_uri").getAsString(), o.get("interval").getAsInt());
 	}
@@ -115,11 +115,15 @@ final class Account {
 				"client_id=" + enc(clientId()) + "&device_code=" + enc(code.deviceCode()) + "&grant_type=urn:ietf:params:oauth:grant-type:device_code");
 			if (o.has("access_token")) {
 				token = o.get("access_token").getAsString();
+			} else if (!o.has("error")) {
+				throw new IOException("Unexpected device login reply");
 			} else {
 				switch (o.get("error").getAsString()) {
 					case "authorization_pending" -> {}
 					case "slow_down" -> interval = o.has("interval") ? o.get("interval").getAsInt() : interval + 5;
-					default -> throw new IOException(o.get("error_description").getAsString());
+					case "expired_token" -> throw new SyncException(Component.translatable("craftsync.login.expired"), SyncException.Next.RETRY);
+					case "access_denied" -> throw new SyncException(Component.translatable("craftsync.login.denied"), SyncException.Next.RETRY);
+					default -> throw new IOException("Device login failed: " + o.get("error").getAsString());
 				}
 			}
 		}
@@ -150,13 +154,13 @@ final class Account {
 		return response.body();
 	}
 
-	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. */
-	static void pruneHistory(String branch, int keep) throws IOException {
+	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. Returns true if the branch was rewritten. */
+	static boolean pruneHistory(String branch, int keep) throws IOException {
 		String token = current.token();
 		String repo = "/repos/" + current.login() + "/" + REPO_NAME;
 		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (keep + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
 		if (commits.size() <= keep) {
-			return;
+			return false;
 		}
 		String parent = null;
 		for (int i = keep - 1; i >= 0; i--) {
@@ -173,13 +177,16 @@ final class Account {
 		}
 		String head = commits.get(0).getAsJsonObject().get("sha").getAsString();
 		String now = call(token, "GET", repo + "/git/ref/heads/" + branch, null).getAsJsonObject().getAsJsonObject("object").get("sha").getAsString();
-		// Only rewrite if nobody pushed in the meantime; a push landing between these two calls is unlikely enough here.
-		if (now.equals(head)) {
-			JsonObject move = new JsonObject();
-			move.addProperty("sha", parent);
-			move.addProperty("force", true);
-			call(token, "PATCH", repo + "/git/refs/heads/" + branch, move);
+		// Only rewrite if nobody pushed in the meantime. The caller only prunes when no other computer is in the world,
+		// and even if one pushed in the tiny gap, its lease fails on the next push and it keeps its game locally.
+		if (!now.equals(head)) {
+			return false;
 		}
+		JsonObject move = new JsonObject();
+		move.addProperty("sha", parent);
+		move.addProperty("force", true);
+		call(token, "PATCH", repo + "/git/refs/heads/" + branch, move);
+		return true;
 	}
 
 	private static void ensureRepo(String token, String login) throws IOException {
@@ -259,7 +266,7 @@ final class Account {
 		} catch (IOException e) {
 			CraftSyncClient.LOGGER.warn("Could not delete {}", FILE, e);
 		}
-		return new SyncException(Component.translatable("craftsync.error.session"), true);
+		return new SyncException(Component.translatable("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
 	}
 
 	private static void sleep(int seconds) throws InterruptedIOException {

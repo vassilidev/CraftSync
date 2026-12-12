@@ -1,15 +1,56 @@
 package io.github.vassilidev.craftsync.client;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.LoadingDotsText;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
+import org.jspecify.annotations.Nullable;
 
 final class ProgressScreen extends Screen {
+	private static final int SLOW_TICKS = 15 * 20;
+
+	private final @Nullable Runnable playLocal;
+	private @Nullable Button playLocalButton;
+	private int ticks;
+
 	ProgressScreen(Component title) {
+		this(title, null);
+	}
+
+	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all. */
+	ProgressScreen(Component title, @Nullable Runnable playLocal) {
 		super(title);
+		this.playLocal = playLocal;
+	}
+
+	@Override
+	protected void init() {
+		Runnable action = playLocal;
+		if (action != null) {
+			playLocalButton = addRenderableWidget(Button.builder(Component.translatable("craftsync.play_offline"), b -> action.run())
+				.bounds(width / 2 - 80, height / 2 + 34, 160, 20)
+				.build());
+			updatePlayLocal();
+		}
+	}
+
+	@Override
+	public void tick() {
+		ticks++;
+		updatePlayLocal();
+	}
+
+	/**
+	 * Only offered when nothing is moving: not while a newer version is coming down (playing the old copy would split the
+	 * world), and not while the last session is still being uploaded from the world folder.
+	 */
+	private void updatePlayLocal() {
+		if (playLocalButton != null) {
+			playLocalButton.visible = ticks >= SLOW_TICKS && WorldSync.activity == null && WorldSync.progress < 0 && !WorldSync.finishing;
+		}
 	}
 
 	@Override
