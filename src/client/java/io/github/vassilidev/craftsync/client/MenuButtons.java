@@ -75,7 +75,7 @@ public final class MenuButtons {
 			} catch (IOException e) {
 				syncedIds = Set.of();
 			}
-		});
+		}, Thread::startVirtualThread);
 	}
 
 	private static void welcomeOnce() {

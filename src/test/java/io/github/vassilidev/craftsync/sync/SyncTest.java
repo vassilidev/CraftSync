@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -507,6 +508,24 @@ class SyncTest {
 			Activity.cancelWith(null);
 		}
 		assertNull(WorldState.of(world));
+	}
+
+	@Test
+	void aVeryLongWorldNameStillMakesAValidBranch() {
+		String branch = WorldState.create("A".repeat(300)).branch;
+		assertTrue(branch.length() < 60);
+		assertTrue(WorldState.isBranch(branch));
+	}
+
+	@Test
+	void errorsDontNameTheGitHubAccount() {
+		SocketException offline = new SocketException("Network is unreachable");
+		Exception jgit = new Exception("https://github.com/someone/craftsync-worlds.git: cannot open git-upload-pack",
+			new Exception("https://github.com/someone/craftsync-worlds.git: cannot open git-upload-pack", offline));
+		IOException hidden = GitStore.hideAccount(jgit);
+		assertFalse(hidden.getMessage().contains("someone"));
+		assertEquals(offline, hidden.getCause());
+		assertTrue(SyncException.isOffline(hidden));
 	}
 
 	@Test

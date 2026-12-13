@@ -182,6 +182,10 @@ public final class WorldState {
 			.toLowerCase(Locale.ROOT)
 			.replaceAll("[^a-z0-9]+", "-")
 			.replaceAll("(^-|-$)", "");
+		// The branch name is a file name in the cache: a map with a very long name must still fit.
+		if (slug.length() > 40) {
+			slug = slug.substring(0, 40).replaceAll("-+$", "");
+		}
 		return slug.isEmpty() ? "world" : slug;
 	}
 }

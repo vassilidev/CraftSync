@@ -23,8 +23,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.eclipse.jgit.lib.Constants;
@@ -38,6 +40,9 @@ import org.jspecify.annotations.Nullable;
  * seen, and never throw a version away: the one that isn't kept stays in the history or becomes its own world.
  */
 public final class Sync {
+	// GitHub as storage is a deliberate trade-off: region files are already compressed, so each session adds a copy of
+	// the ones it changed, GitHub frees the space of pruned versions only later, and it advises repositories under 1 to
+	// 5 GB. Keeping 10 versions bounds it; the README's FAQ tells players the sizes.
 	private static final int KEEP = 10;
 	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
 	// GitHub refuses a file over 100 MiB and a push over 2 GB: a bigger upload goes in parts of at most maxPush.
@@ -208,9 +213,13 @@ public final class Sync {
 		try {
 			Files.move(ready, world, StandardCopyOption.ATOMIC_MOVE);
 		} catch (AtomicMoveNotSupportedException e) {
-			// The worlds are on another disk than the game: file by file, with the journal that undoes a crash.
+			// The worlds are on another disk than the game: file by file. The game doesn't list a folder without level.dat,
+			// so it goes last: a crash meanwhile leaves nothing that passes for a world.
 			Files.createDirectories(world);
-			WorldFolder.swapIn(world, ready, paths, List.of());
+			List<String> levelLast = paths.stream()
+				.sorted(Comparator.comparing(path -> path.equals("level.dat") || path.equals("level.dat_old")))
+				.toList();
+			WorldFolder.swapIn(world, ready, levelLast, List.of());
 			if (state != null) {
 				state.save(world);
 			}
@@ -296,15 +305,22 @@ public final class Sync {
 	/** Every world online, most recently played first. */
 	public List<RemoteWorld> remoteWorlds() throws Exception {
 		// One request per world, all at once; one that fails only leaves that world out, unless they all fail.
-		List<Object> reads = git.remoteBranches().parallelStream().map(branch -> {
+		List<Callable<Object>> tasks = git.remoteBranches().stream().<Callable<Object>>map(branch -> () -> {
 			try {
 				byte[] json = storage.readFile(branch, WorldInfo.FILE);
 				WorldInfo info = json == null ? null : WorldInfo.parse(json);
-				return info == null ? (Object) branch : new RemoteWorld(branch, info);
+				return info == null ? branch : new RemoteWorld(branch, info);
 			} catch (Exception e) {
 				return e;
 			}
 		}).toList();
+		List<Object> reads = new ArrayList<>();
+		// Virtual threads: a slow GitHub doesn't hold the thread pool the game and the other mods share.
+		try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+			for (Future<Object> read : pool.invokeAll(tasks)) {
+				reads.add(read.get());
+			}
+		}
 		List<RemoteWorld> worlds = new ArrayList<>();
 		Exception failed = null;
 		for (Object read : reads) {

@@ -209,7 +209,9 @@ final class Session {
 		busy = true;
 		lastSnapshot = System.currentTimeMillis();
 		try {
-			// Copy what changed while the server thread is blocked: the game itself can't write to the world during the copy.
+			// On purpose, on the server thread: while it is blocked the game can't write to the world, so this is the only moment
+			// a copy is sure to be whole. Copying from another thread would race the game's own writes. The cost is a short
+			// hitch after a save; prime() keeps it to what changed since the last save, not the whole world.
 			Map<String, long[]> scan = WorldFolder.scan(world);
 			Set<String> changed = WorldFolder.changedSince(scan, manifest);
 			LOG.info("Save of {}: {} files changed since the session began", state.name, changed.size());

@@ -453,7 +453,8 @@ public final class Account {
 			throw expired(token);
 		}
 		if (status >= 300) {
-			throw new IOException("GitHub answered " + status + " for " + what);
+			// Without the account name: the error ends up in the game log, which players post when asking for help.
+			throw new IOException("GitHub answered " + status + " for " + what.replaceFirst("^/repos/[^/]+/", "/repos/<account>/"));
 		}
 	}
 

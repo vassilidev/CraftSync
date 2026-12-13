@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 - 2026-12-13
+
+- A world downloaded for the first time onto a saves folder on another disk can no longer, after a crash, look like a whole world: level.dat now comes last
+- The worlds online are read on their own threads, without holding the ones the game and other mods share
+- A world with a very long name gets a shorter name online, which GitHub and the local cache can always store
+- Errors in the game log no longer show your GitHub account name, handy when you post the log to ask for help
+
 ## 0.3.1 - 2026-12-13
 
 - Setting up another computer: a "Find my Client ID" button at the top of the guide opens the list of your GitHub apps, where you copy the Client ID made on your first computer

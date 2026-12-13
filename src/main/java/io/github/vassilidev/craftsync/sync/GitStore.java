@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheBuilder;
@@ -50,6 +52,7 @@ final class GitStore {
 	// Seconds without any network progress before giving up; without it a stalled connection hangs forever.
 	private static final int TIMEOUT_S = 60;
 	private static final long GC_EVERY_MS = 24 * 60 * 60 * 1000;
+	private static final Pattern ACCOUNT = Pattern.compile("github\\.com/[^/\\s]+/");
 
 	private final Path home;
 	private final Storage storage;
@@ -334,8 +337,24 @@ final class GitStore {
 			if (message.contains("not authorized") && !message.contains("proxy")) {
 				throw storage.refused(credentials);
 			}
-			throw e;
+			throw hideAccount(e);
+		} catch (GitAPIException e) {
+			throw hideAccount(e);
 		}
+	}
+
+	/**
+	 * Git errors name the repository's address, so the GitHub account, and end up in the game log that players post when
+	 * asking for help. The error keeps its cause from the first one that doesn't name it: whether it was the network.
+	 */
+	static IOException hideAccount(Exception e) {
+		Throwable cause = e;
+		while (cause != null && ACCOUNT.matcher(String.valueOf(cause.getMessage())).find()) {
+			cause = cause.getCause();
+		}
+		IOException hidden = new IOException(ACCOUNT.matcher(String.valueOf(e.getMessage())).replaceAll("github.com/<account>/"), cause);
+		hidden.setStackTrace(e.getStackTrace());
+		return hidden;
 	}
 
 	/** Feeds JGit's transfer progress into the progress bar of the CraftSync screens. */

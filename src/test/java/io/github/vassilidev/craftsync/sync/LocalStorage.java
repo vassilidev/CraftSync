@@ -47,6 +47,8 @@ final class LocalStorage implements Storage {
 
 	@Override
 	public boolean pruneHistory(String branch, int keep) {
+		// The real one needs GitHub (GraphQL updateRefs with beforeOid). It was checked by hand on a live repository:
+		// a stale beforeOid is refused and leaves the branch as it was, the right one moves it.
 		return false;
 	}
 

@@ -268,7 +268,7 @@ final class SyncScreen extends Screen {
 					read.put(world.getLevelId(), new Local(WorldState.of(dir), WorldState.knownBranch(dir)));
 				}
 				return Map.entry(list, read);
-			}).thenAcceptAsync(loaded -> {
+			}, Thread::startVirtualThread).thenAcceptAsync(loaded -> {
 				local = loaded.getValue();
 				worlds = loaded.getKey().stream().sorted(Comparator.comparingLong(LevelSummary::getLastPlayed).reversed()).toList();
 				rebuildIfShown();
