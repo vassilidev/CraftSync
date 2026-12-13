@@ -22,7 +22,7 @@ Play on one PC, pick up on another: same map, same inventory, same everything.
 
 CraftSync is a client-side Fabric mod that keeps your singleplayer worlds in sync through a **private GitHub repository** on your own account. Every time the game saves, what changed is uploaded in the background. When you open the world on another computer, the latest version comes down first, then the game starts.
 
-No USB stick, no folder to copy, no git to install.
+No Realms subscription, no server, no USB stick, no git to install.
 
 <p align="center">
 <img src="docs/img/shots/craftsync-screen.webp" width="49%" alt="The CraftSync screen: worlds on this computer and online">
@@ -98,6 +98,13 @@ Logging in uses GitHub's device flow: the mod shows a code, you approve it on gi
 </details>
 
 ## ❓ FAQ
+
+<details>
+<summary><b>Do I need Realms or a server?</b></summary>
+<br>
+
+No. Your world stays a normal singleplayer world on each computer: CraftSync only carries it from one to the other through your free GitHub account. Realms is a paid subscription and doesn't run Fabric mods.
+</details>
 
 <details>
 <summary><b>What if I play on both computers at once?</b></summary>

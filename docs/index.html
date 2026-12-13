@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CraftSync: your Minecraft worlds on all your computers</title>
-<meta name="description" content="A Fabric mod for Minecraft 26.3 that keeps your singleplayer worlds in sync across your computers through a private GitHub repository. Same map, same inventory, same everything.">
+<meta name="description" content="A Fabric mod for Minecraft 26.3 that keeps your singleplayer worlds in sync across your computers through a private GitHub repository. No Realms, no server, no USB stick.">
 <meta property="og:title" content="CraftSync">
 <meta property="og:description" content="Your Minecraft worlds, on all your computers.">
 <meta property="og:image" content="https://vassilidev.github.io/CraftSync/img/icon.png">
@@ -41,7 +41,7 @@ body {
 img { display: block; }
 a { color: inherit; }
 :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
-h1, h2, h3, summary, .btn, .nav a, .splash, .gui-label, .count, .toast b, .steps > li::before, .screen-view p {
+h1, h2, h3, summary, .btn, .nav a, .splash, .gui-label, .count, .toast b, .vs dt, .steps > li::before, .screen-view p {
 	font-family: var(--pixel);
 	font-synthesis: none;
 	word-spacing: -.3em;
@@ -335,6 +335,14 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .toast b { display: block; color: var(--gold); font-size: 18px; font-weight: 600; line-height: 1.3; }
 .toast span { font-size: 14.5px; line-height: 1.5; }
 
+/* Other ways */
+.vs { display: grid; gap: 8px; margin: 6px 0 0; }
+.vs div { display: grid; grid-template-columns: 10.5em 1fr; gap: 4px 14px; padding: 10px 14px; background: #B5B5B5; box-shadow: inset 2px 2px 0 #8B8B8B, inset -2px -2px 0 #E0E0E0; }
+.vs dd { margin: 0; }
+.vs .vs-us { color: #E8E8E8; background: #2A2A2A; box-shadow: inset 2px 2px 0 #5A5A5A, inset -2px -2px 0 #1A1A1A; }
+.vs .vs-us dt { color: var(--gold); }
+@media (max-width: 640px) { .vs div { grid-template-columns: 1fr; } }
+
 /* Screenshots */
 .shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 6px 0 0; }
 .shots figure { margin: 0; }
@@ -525,7 +533,7 @@ details p { margin: 0 0 14px 38px !important; }
 			<div>
 			<h2>What is CraftSync?</h2>
 			<p>A Minecraft mod that keeps your singleplayer worlds identical on all your computers. Play on the living-room PC, pick up where you left off on the laptop. CraftSync uploads your world to GitHub every time the game saves, and fetches it when you open it on another computer. Same map, same inventory, same everything.</p>
-			<p>No USB stick, no folder to copy, nothing to remember: tick your worlds once, then just play.</p>
+			<p>No Realms subscription, no server, no USB stick: tick your worlds once, then just play.</p>
 			<div class="buttons">
 				<a class="btn btn-play" data-download href="https://github.com/vassilidev/CraftSync/releases/latest"><img src="img/download.png" alt="">Download CraftSync</a>
 				<a class="btn" href="#install"><img src="img/book.png" alt="">How to install</a>
@@ -537,6 +545,18 @@ details p { margin: 0 0 14px 38px !important; }
 				<canvas></canvas>
 			</div>
 		</article>
+
+		<section class="gui" id="no-realms" aria-labelledby="no-realms-title">
+			<h2 id="no-realms-title">No Realms, no server</h2>
+			<p>The other ways to play the same world on two computers, and their catch:</p>
+			<dl class="vs">
+				<div><dt>Realms</dt><dd>A subscription to pay every month, and Fabric mods don't run on it.</dd></div>
+				<div><dt>Your own server</dt><dd>A computer that stays on or a paid host, and you play online instead of in singleplayer.</dd></div>
+				<div><dt>A cloud folder</dt><dd>Dropbox or OneDrive can copy the world while the game is still writing it, and two computers can overwrite each other.</dd></div>
+				<div><dt>A USB stick</dt><dd>You leave it at home, or copy the old version over the new one.</dd></div>
+				<div class="vs-us"><dt>CraftSync</dt><dd>Free and automatic. Your world stays singleplayer with all your mods, goes up only once the game has finished saving, and never overwrites a newer version.</dd></div>
+			</dl>
+		</section>
 
 		<section class="gui" id="how" aria-labelledby="how-title">
 			<h2 id="how-title">How it works</h2>
@@ -621,6 +641,10 @@ details p { margin: 0 0 14px 38px !important; }
 
 		<section class="gui faq" id="faq" aria-labelledby="faq-title">
 			<h2 id="faq-title">Frequently asked questions</h2>
+			<details>
+				<summary>Do I need Realms or a server?</summary>
+				<p>No. Your world stays a normal singleplayer world on each computer: CraftSync only carries it from one to the other through your free GitHub account. Realms is a paid subscription and doesn't run Fabric mods.</p>
+			</details>
 			<details>
 				<summary>What if I play on both computers at once?</summary>
 				<p>The mod tells you the world is open elsewhere. If you play anyway, the two games split: next time you open the world, you pick which one to continue. The other one is never deleted: it's kept as its own world in your list.</p>
@@ -735,7 +759,7 @@ if (window.skinview3d && stage) {
 
 // Every splash is something the mod really does, plus a few for Christmas.
 const splashes = [
-	"100% identical!", "Same inventory!", "No USB stick!", "Works offline too!", "Uploads on every save!",
+	"100% identical!", "Same inventory!", "No USB stick!", "No Realms needed!", "Works offline too!", "Uploads on every save!",
 	"Private repo, all yours!", "No git needed!", "Chests too!", "10 restore points!",
 	"Free and open source!", "Conflicts caught!"
 ];
