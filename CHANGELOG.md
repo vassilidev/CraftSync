@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3 - 2026-12-13
+
+- The GitHub app is refused when it can reach any repository besides your worlds one, or has more permissions than its files, and this is checked again at every start: the game logs you out and says what to change
+- Two games open on the same game folder no longer clear each other's locks in the local cache
+- On Windows, a folder junction inside a world is treated like a link: never followed, never emptied
 ## 0.3.2 - 2026-12-13
 
 - A world downloaded for the first time onto a saves folder on another disk can no longer, after a crash, look like a whole world: level.dat now comes last

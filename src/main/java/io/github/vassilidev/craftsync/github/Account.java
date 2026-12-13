@@ -278,16 +278,24 @@ public final class Account {
 		return true;
 	}
 
-	/** Run once at startup, off the game thread: picks up a renamed account, and the id of a login saved before 0.2.5. */
-	public static void refresh() {
+	/**
+	 * Run once at startup, off the game thread: picks up a renamed account, the id of a login saved before 0.2.5, and an app
+	 * opened to more than the worlds repository since the login, which logs out. Returns why, then, for the player.
+	 */
+	public static @Nullable Message refresh() {
 		Saved saved = current;
 		if (saved == null) {
-			return;
+			return null;
 		}
 		try {
 			saved = saved();
 			JsonObject user = api(saved.token(), "GET", "/user", null);
 			Saved now = new Saved(saved.token(), user.get("login").getAsString(), user.get("id").getAsLong(), saved.refresh(), saved.expires());
+			Message tooBroad = isApp() ? tooBroad(now.token(), now.login()) : null;
+			if (tooBroad != null) {
+				expired(now.token());
+				return tooBroad;
+			}
 			if (!now.equals(saved) && current == saved) {
 				save(now);
 				current = now;
@@ -295,6 +303,7 @@ public final class Account {
 		} catch (IOException | RuntimeException e) {
 			LOG.info("GitHub account not refreshed, tried again at next start: {}", e.toString());
 		}
+		return null;
 	}
 
 	public static void logout() throws IOException {
@@ -376,14 +385,35 @@ public final class Account {
 			throw new SyncException(new Message("craftsync.login.repo_public", REPO_NAME), SyncException.Next.RETRY);
 		}
 		if (isApp()) {
-			// Installed on every repository, the app would reach them all again: only the worlds repository is accepted.
-			for (JsonElement installation : api(token, "GET", "/user/installations", null).getAsJsonArray("installations")) {
-				if ("all".equals(installation.getAsJsonObject().get("repository_selection").getAsString())) {
-					throw new SyncException(new Message("craftsync.login.all_repos", REPO_NAME), SyncException.Next.RETRY);
-				}
+			Message tooBroad = tooBroad(token, login);
+			if (tooBroad != null) {
+				throw new SyncException(tooBroad, SyncException.Next.RETRY);
 			}
 			addReadmeIfEmpty(token, "/repos/" + login + "/" + REPO_NAME);
 		}
+	}
+
+	/** The app's token reaches every repository it is installed on, with all its permissions: only the files of the worlds repository are accepted. */
+	private static @Nullable Message tooBroad(String token, String login) throws IOException {
+		for (JsonElement element : api(token, "GET", "/user/installations", null).getAsJsonArray("installations")) {
+			JsonObject installation = element.getAsJsonObject();
+			for (String permission : installation.getAsJsonObject("permissions").keySet()) {
+				if (!permission.equals("contents") && !permission.equals("metadata")) {
+					return new Message("craftsync.login.extra_permissions", REPO_NAME);
+				}
+			}
+			if ("all".equals(installation.get("repository_selection").getAsString())) {
+				return new Message("craftsync.login.all_repos", REPO_NAME);
+			}
+			// Two are enough: besides the worlds repository, a single other one is refused.
+			JsonObject repos = api(token, "GET", "/user/installations/" + installation.get("id").getAsLong() + "/repositories?per_page=2", null);
+			for (JsonElement repo : repos.getAsJsonArray("repositories")) {
+				if (!repo.getAsJsonObject().get("full_name").getAsString().equalsIgnoreCase(login + "/" + REPO_NAME)) {
+					return new Message("craftsync.login.all_repos", REPO_NAME);
+				}
+			}
+		}
+		return null;
 	}
 
 	/** In an empty repository the first world becomes the default branch, which GitHub then refuses to delete. */

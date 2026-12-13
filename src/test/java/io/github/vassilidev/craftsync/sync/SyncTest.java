@@ -308,6 +308,22 @@ class SyncTest {
 	}
 
 	@Test
+	void aMapCannotHaveFilesOutsideItEmptiedOrMovedIn() throws Exception {
+		Path world = newWorld("a");
+		write(tmp, "documents/thesis.txt", "thesis");
+		// What a junction does on Windows; a symbolic link takes the same path through the code.
+		Files.createDirectories(world.resolve(WorldFolder.ASIDE));
+		Files.createSymbolicLink(world.resolve(WorldFolder.ASIDE).resolve("region"), tmp.resolve("documents"));
+		Files.createSymbolicLink(world.resolve("data"), tmp.resolve("documents"));
+		Files.writeString(world.resolve(WorldFolder.JOURNAL), "data/thesis.txt\n");
+
+		WorldFolder.recover(world);
+		assertEquals("thesis", read(tmp, "documents/thesis.txt"));
+		assertFalse(Files.exists(world.resolve("region/thesis.txt")));
+		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE), LinkOption.NOFOLLOW_LINKS));
+	}
+
+	@Test
 	void aWorldCopyLeavesLinksAndSyncFilesOut() throws Exception {
 		Path world = newWorld("a");
 		Path secret = tmp.resolve("secret.txt");

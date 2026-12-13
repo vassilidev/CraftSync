@@ -13,7 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -50,6 +50,12 @@ public final class WorldFolder {
 		recover(world);
 		Map<String, long[]> files = new TreeMap<>();
 		Files.walkFileTree(world, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+				// A junction inside is skipped like a link (see isLink); the world folder itself may be one.
+				return attrs.isOther() && !dir.equals(world) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+			}
+
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 				String path = world.relativize(file).toString().replace('\\', '/');
@@ -200,15 +206,11 @@ public final class WorldFolder {
 				Files.deleteIfExists(file);
 			}
 		}
-		if (Files.isDirectory(aside, LinkOption.NOFOLLOW_LINKS)) {
-			try (Stream<Path> files = Files.walk(aside)) {
-				for (Path file : files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)).toList()) {
-					Path target = inside(world, aside.relativize(file).toString());
-					if (target != null) {
-						Files.createDirectories(target.getParent());
-						Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
-					}
-				}
+		for (Path file : walk(aside)) {
+			Path target = Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ? inside(world, aside.relativize(file).toString()) : null;
+			if (target != null) {
+				Files.createDirectories(target.getParent());
+				Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
 			}
 		}
 		Files.delete(journal);
@@ -228,7 +230,7 @@ public final class WorldFolder {
 			return null;
 		}
 		for (Path dir = target.getParent(); !dir.equals(root); dir = dir.getParent()) {
-			if (Files.isSymbolicLink(dir)) {
+			if (isLink(dir)) {
 				return null;
 			}
 		}
@@ -243,13 +245,33 @@ public final class WorldFolder {
 		return target;
 	}
 
+	/** A link goes, never what it points to. */
 	static void deleteTree(Path dir) throws IOException {
-		if (Files.exists(dir)) {
-			try (Stream<Path> files = Files.walk(dir)) {
-				for (Path p : files.sorted(Comparator.reverseOrder()).toList()) {
-					Files.delete(p);
+		for (Path p : walk(dir).reversed()) {
+			Files.deleteIfExists(p);
+		}
+	}
+
+	/** {@code p} and everything under it, without ever entering a link. */
+	private static List<Path> walk(Path p) throws IOException {
+		List<Path> all = new ArrayList<>(List.of(p));
+		if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && !isLink(p)) {
+			try (Stream<Path> children = Files.list(p)) {
+				for (Path child : children.toList()) {
+					all.addAll(walk(child));
 				}
 			}
+		}
+		return all;
+	}
+
+	/** A symbolic link, or an NTFS junction: Java takes a junction for a plain folder, only its attributes say "other". */
+	private static boolean isLink(Path p) {
+		try {
+			BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			return attrs.isSymbolicLink() || attrs.isOther();
+		} catch (IOException e) {
+			return false;
 		}
 	}
 

@@ -4,8 +4,12 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -57,6 +61,7 @@ final class GitStore {
 	private final Path home;
 	private final Storage storage;
 	private @Nullable Repository repo;
+	private @Nullable FileLock owner;
 
 	GitStore(Path home, Storage storage) {
 		this.home = home;
@@ -69,12 +74,16 @@ final class GitStore {
 			if (!Files.exists(dir.resolve("HEAD"))) {
 				Git.init().setBare(true).setDirectory(dir.toFile()).call().close();
 			}
-			// JGit never clears a lock left by a crash (or by the 5 s limit at exit), and only this game uses the cache.
-			try (Stream<Path> files = Files.walk(dir)) {
-				for (Path lock : files.filter(f -> f.getFileName().toString().endsWith(".lock")).toList()) {
-					LOG.info("Removing a lock left by an interrupted run: {}", dir.relativize(lock));
-					Files.deleteIfExists(lock);
+			// JGit never clears a lock left by a crash (or by the 5 s limit at exit); those of another game open on this folder are live.
+			if (own(dir)) {
+				try (Stream<Path> files = Files.walk(dir)) {
+					for (Path lock : files.filter(f -> f.getFileName().toString().endsWith(".lock")).toList()) {
+						LOG.info("Removing a lock left by an interrupted run: {}", dir.relativize(lock));
+						Files.deleteIfExists(lock);
+					}
 				}
+			} else {
+				LOG.info("Another game uses {}: its git locks are kept", dir);
 			}
 			repo = new FileRepositoryBuilder().setGitDir(dir.toFile()).setMustExist(true).build();
 			StoredConfig config = repo.getConfig();
@@ -90,6 +99,23 @@ final class GitStore {
 			config.save();
 		}
 		return repo;
+	}
+
+	/** False when another game holds the cache. The OS frees the lock when this game ends, even in a crash. */
+	private boolean own(Path dir) throws IOException {
+		FileChannel channel = FileChannel.open(dir.resolve("craftsync.owner"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+		try {
+			owner = channel.tryLock();
+		} catch (OverlappingFileLockException e) {
+			// Held by this very process: only tests open one cache twice.
+			channel.close();
+			return true;
+		}
+		if (owner == null) {
+			channel.close();
+			return false;
+		}
+		return true;
 	}
 
 	ObjectInserter inserter() throws Exception {
