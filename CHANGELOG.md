@@ -6,6 +6,7 @@
 - On Windows, only folders that really lead somewhere else count as links: deduplicated or cloud folders are not refused
 - Copying a world leaves Windows junctions out, like links
 - The daily cleanup of the local cache keeps the last hour, which another game open on the same folder may still need
+- On Windows, a read-only file in a world no longer blocks the cleanup after a download
 - The tests also run on Windows, with a real junction
 
 ## 0.3.3 - 2026-12-13
