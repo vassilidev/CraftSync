@@ -35,6 +35,10 @@ import org.jspecify.annotations.Nullable;
 /** The player's GitHub account: device-flow login, the private repository the worlds live in, and the REST calls git can't make. */
 public final class Account {
 	private static final String REPO_NAME = "craftsync-worlds";
+	// Moves a branch only if it still points where expected: GitHub checks and moves it in one step, unlike a REST PATCH.
+	private static final String MOVE_REF = "mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) {"
+		+ " updateRefs(input: {repositoryId: $repo, refUpdates: [{name: $ref, beforeOid: $before, afterOid: $after, force: true}]})"
+		+ " { clientMutationId } }";
 
 	// Outside the game folder: modpack exports often include config/, and the token opens every repository of the account.
 	private static final Path FILE = dataDir().resolve("account.json");
@@ -269,17 +273,20 @@ public final class Account {
 			body.add("parents", parents);
 			parent = call(token, "POST", repo + "/git/commits", body).getAsJsonObject().get("sha").getAsString();
 		}
-		String head = commits.get(0).getAsJsonObject().get("sha").getAsString();
-		String now = call(token, "GET", repo + "/git/ref/heads/" + branch, null).getAsJsonObject().getAsJsonObject("object").get("sha").getAsString();
-		// Only rewrite if nobody pushed in the meantime. The caller only prunes when no other computer is in the world,
-		// and even if one pushed in the tiny gap, its lease fails on the next push and it keeps its game locally.
-		if (!now.equals(head)) {
+		JsonObject variables = new JsonObject();
+		variables.addProperty("repo", api(token, "GET", repo, null).get("node_id").getAsString());
+		variables.addProperty("ref", "refs/heads/" + branch);
+		variables.addProperty("before", commits.get(0).getAsJsonObject().get("sha").getAsString());
+		variables.addProperty("after", parent);
+		JsonObject query = new JsonObject();
+		query.addProperty("query", MOVE_REF);
+		query.add("variables", variables);
+		JsonObject reply = api(token, "POST", "/graphql", query);
+		if (reply.has("errors")) {
+			// Most often another computer pushed meanwhile: the branch stays as it is, nothing is lost.
+			LOG.info("History cleanup of {} skipped: {}", branch, reply.get("errors"));
 			return false;
 		}
-		JsonObject move = new JsonObject();
-		move.addProperty("sha", parent);
-		move.addProperty("force", true);
-		call(token, "PATCH", repo + "/git/refs/heads/" + branch, move);
 		return true;
 	}
 

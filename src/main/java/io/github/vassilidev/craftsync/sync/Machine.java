@@ -25,7 +25,11 @@ final class Machine {
 		this.home = home;
 	}
 
-	/** Renewed when the game folder was copied from another machine, so two computers never share an id. */
+	/**
+	 * Renewed when the game folder was copied from another machine, so two computers never share an id. Replacing every
+	 * network card renews it too, on purpose: at worst this computer reads as "open elsewhere" for 15 minutes, a safer
+	 * mistake than two computers sharing an id.
+	 */
 	synchronized String id() {
 		if (id == null) {
 			Path file = home.resolve("pc-id");

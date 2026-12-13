@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.9 - 2026-12-13
+
+- Cleaning up a world's old versions online can no longer, in a rare timing, replace a version another computer had just uploaded: GitHub now checks and moves the branch in one step
+
 ## 0.2.8 - 2026-12-13
 
 - **Security**: a map downloaded from the internet could pass for one of your synced worlds, even by naming your account, and go into your repository. CraftSync now only trusts the worlds this game synced itself, or ones your repository already has
