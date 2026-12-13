@@ -283,7 +283,8 @@ class SyncTest {
 		forgetAccount(mine);
 		forgetAccount(theirs);
 
-		assertEquals(Sync.Plan.PLAY, a.check(theirs).plan());
+		SyncException other = assertThrows(SyncException.class, () -> a.check(theirs));
+		assertEquals("craftsync.error.other_account", other.text.key());
 		assertNull(WorldState.of(theirs));
 		assertEquals(Sync.Plan.PLAY, a.check(mine).plan());
 		assertNotNull(WorldState.of(mine));

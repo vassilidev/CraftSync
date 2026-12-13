@@ -5,7 +5,7 @@
 	"name": "CraftSync screenshot tour",
 	"environment": "client",
 	"entrypoints": {
-		"fabric-client-gametest": ["io.github.vassilidev.craftsync.client.ScreenshotTour"]
+		"fabric-client-gametest": ["io.github.vassilidev.craftsync.client.OtherAccountWorld", "io.github.vassilidev.craftsync.client.ScreenshotTour"]
 	},
 	"depends": {
 		"craftsync": "*"

@@ -108,8 +108,8 @@ public final class Sync {
 		WorldState state = WorldState.of(world);
 		ObjectId head = git.remoteHead(state.branch);
 		if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
-			LOG.info("{} is synced by another GitHub account: played as a world that isn't synced", state.name);
-			return new Check(Plan.PLAY, null, null);
+			// Not PLAY: the world just stopped being synced here, and every caller expects a synced one. Opening it plays it anyway.
+			throw new SyncException(new Message("craftsync.error.other_account"), SyncException.Next.BACK);
 		}
 		if (head == null || head.name().equals(state.commit)) {
 			return new Check(Plan.PLAY, null, null);

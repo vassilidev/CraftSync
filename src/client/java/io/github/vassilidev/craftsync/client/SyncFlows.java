@@ -170,7 +170,13 @@ final class SyncFlows {
 
 	/** "Upload" in the world list: this computer's version goes to GitHub, but never over a newer one. */
 	static void send(Screen back, Path world, Runnable done) {
-		String name = WorldState.of(world).name();
+		WorldState state = WorldState.of(world);
+		if (state == null) {
+			// No longer synced since the screen was drawn (another account's world): show it as it is now.
+			done.run();
+			return;
+		}
+		String name = state.name();
 		checkThen(back, world, (check, localChanges) -> {
 			switch (check.plan()) {
 				case PLAY -> {
@@ -196,7 +202,12 @@ final class SyncFlows {
 
 	/** "Download" in the world list: the GitHub version comes down, but never over changes GitHub doesn't have yet. */
 	static void receive(Screen back, Path world, Runnable done) {
-		String name = WorldState.of(world).name();
+		WorldState state = WorldState.of(world);
+		if (state == null) {
+			done.run();
+			return;
+		}
+		String name = state.name();
 		checkThen(back, world, (check, localChanges) -> {
 			if (check.plan() != Sync.Plan.PLAY) {
 				resolve(back, world, check, received(name, done), null);

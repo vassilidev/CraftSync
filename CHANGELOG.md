@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7 - 2026-12-13
+
+- Opening a world synced before 0.2.5 by someone else's account no longer hangs on "Checking": it opens as a world that isn't synced, and a message says why. Upload and Download on it show that message too
+
 ## 0.2.6 - 2026-12-13
 
 - "Stop syncing" right after closing a world waits for its last upload, which could otherwise turn sync back on
