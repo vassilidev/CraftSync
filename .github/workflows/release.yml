@@ -14,6 +14,11 @@ env:
   CURSEFORGE_PROJECT: 1871055
   USER_AGENT: vassilidev/CraftSync release workflow
 
+defaults:
+  run:
+    # Fails a step as soon as any command in a pipe fails.
+    shell: bash
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -40,12 +45,15 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "minecraft=$(sed -n 's/^minecraft_version=//p' gradle.properties)" >> "$GITHUB_OUTPUT"
-      - run: ./gradlew build
+      - run: |
+          ./gradlew build
+          cp "build/libs/craftsync-${{ steps.meta.outputs.version }}.jar" .
       - uses: actions/upload-artifact@v7
         with:
           name: release
+          if-no-files-found: error
           path: |
-            build/libs/craftsync-${{ steps.meta.outputs.version }}.jar
+            craftsync-${{ steps.meta.outputs.version }}.jar
             notes.md
 
   github:
