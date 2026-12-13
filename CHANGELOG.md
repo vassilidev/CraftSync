@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 - 2026-12-13
+
+- Setting up another computer: a "Find my Client ID" button at the top of the guide opens the list of your GitHub apps, where you copy the Client ID made on your first computer
+
 ## 0.3.0 - 2026-12-13
 
 - **Security**: CraftSync now logs in through your own GitHub app, installed on your `craftsync-worlds` repository alone. It can't see or touch anything else on your account, and its login expires after 8 hours and renews itself while you play. A login from an older version keeps working, and the CraftSync menu offers to switch in three minutes

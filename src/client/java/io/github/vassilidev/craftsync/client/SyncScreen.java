@@ -112,6 +112,9 @@ final class SyncScreen extends Screen {
 
 	private void setupGuide(LinearLayout column) {
 		column.addChild(paragraph(Component.translatable("craftsync.setup.intro"), true));
+		// A second computer only needs the Client ID of the app made on the first one.
+		column.addChild(paragraph(Component.translatable("craftsync.setup.other").withStyle(ChatFormatting.YELLOW), true));
+		column.addChild(Button.builder(Component.translatable("craftsync.setup.find"), b -> Blaze3D.openUri(URI.create("https://github.com/settings/apps"))).width(220).build());
 		column.addChild(Button.builder(Component.translatable("craftsync.setup.tutorial"), b -> Blaze3D.openUri(tutorialPage())).width(220).build());
 		column.addChild(paragraph(Component.translatable("craftsync.setup.step1").withStyle(ChatFormatting.GRAY), false));
 		column.addChild(Button.builder(Component.translatable("craftsync.setup.repo"), b -> Blaze3D.openUri(newRepoPage())).width(220).build());

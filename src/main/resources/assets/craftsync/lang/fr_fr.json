@@ -46,6 +46,8 @@
 	"craftsync.login.step4": "④ Reviens ici, la suite est automatique",
 	"craftsync.toast.welcome": "Clique sur le nuage en haut pour synchroniser tes mondes",
 	"craftsync.setup.intro": "Prépare GitHub une seule fois, environ trois minutes : un repo privé pour tes mondes, et ta propre app GitHub qui ne peut ouvrir que ce repo. Sur tes autres PC, tu colleras juste le même Client ID.",
+	"craftsync.setup.other": "Déjà fait sur un autre PC ? Récupère le Client ID de ton app sur GitHub : il se remplit tout seul en bas, puis clique sur Valider.",
+	"craftsync.setup.find": "Retrouver mon Client ID",
 	"craftsync.setup.tutorial": "Guide illustré (s'ouvre dans ton navigateur)",
 	"craftsync.setup.step1": "1. Crée le repo privé de tes mondes : clique sur « Create repository ». Tu as déjà craftsync-worlds ? Passe à l'étape 2.",
 	"craftsync.setup.repo": "Créer mon repo",
