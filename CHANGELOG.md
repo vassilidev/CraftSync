@@ -4,6 +4,9 @@
 
 - On Mac and Windows, a repository could still put CraftSync's own state file in a world by writing its name in capitals: names are now compared whatever their case
 - An empty or relative `XDG_DATA_HOME` is ignored, as the XDG spec says: the login no longer lands in the game folder
+- A world folder someone shares with you no longer syncs to your account on its own: it shows as not synced, and turning sync on gives it its own place in your repository
+- A world with more than 2 GB to upload goes up in several parts instead of being refused
+- Logging out while an upload runs asks you to log in again instead of showing a generic error
 
 ## 0.2.3 - 2026-12-13
 

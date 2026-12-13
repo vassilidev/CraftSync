@@ -8,9 +8,12 @@ import org.jspecify.annotations.Nullable;
 public interface Storage {
 	boolean connected();
 
-	String url();
+	/** The account the repository belongs to, null when logged out. */
+	@Nullable String owner();
 
-	@Nullable CredentialsProvider credentials();
+	String url() throws IOException;
+
+	@Nullable CredentialsProvider credentials() throws IOException;
 
 	/** Keeps only the last {@code keep} commits of a branch; true when the branch was rewritten. */
 	boolean pruneHistory(String branch, int keep) throws IOException;

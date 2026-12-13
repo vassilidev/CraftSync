@@ -12,9 +12,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -167,6 +169,59 @@ class SyncTest {
 		assertNull(WorldState.knownBranch(copy));
 		a.enable(copy, "Monde (copie)");
 		assertNotEquals(WorldState.of(world).branch, WorldState.of(copy).branch);
+	}
+
+	@Test
+	void aWorldSharedByAnotherAccountIsNotSyncedHere() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+
+		// The folder, zipped and sent to a friend: their game must not sync it to their account.
+		remote.owner = "friend";
+		assertNull(WorldState.of(world));
+		a.enable(world, "Monde");
+		assertNotEquals(branch, WorldState.of(world).branch);
+
+		// Back with the first account, the friend's world stays theirs, even with sync stopped.
+		remote.owner = "me";
+		assertNull(WorldState.of(world));
+		WorldState.unlink(world);
+		assertFalse(WorldState.resumable(world));
+	}
+
+	@Test
+	void aWorldTooBigForOnePushGoesUpInParts() throws Exception {
+		long limit = Sync.maxPush;
+		Sync.maxPush = 3000;
+		try {
+			Sync a = pc("a");
+			Sync b = pc("b");
+			Path world = newWorld("a");
+			Random random = new Random(1);
+			for (int i = 0; i < 8; i++) {
+				byte[] bytes = new byte[1000];
+				random.nextBytes(bytes);
+				Files.write(world.resolve("region/r." + i + ".1.mca"), bytes);
+			}
+			a.enable(world, "Monde");
+
+			// The repository took each push as one pack: none may be over the limit, give or take the trees.
+			try (Stream<Path> packs = Files.list(tmp.resolve("remote.git/objects/pack"))) {
+				List<Long> sizes = packs.filter(f -> f.toString().endsWith(".pack")).map(f -> f.toFile().length()).toList();
+				assertTrue(sizes.size() > 2, sizes.toString());
+				assertTrue(sizes.stream().allMatch(size -> size < 3000 + 1500), sizes.toString());
+			}
+			assertNull(remote.head("upload/" + WorldState.of(world).branch));
+			Path copy = tmp.resolve("b-saves").resolve("Monde");
+			b.clone(copy, b.remoteWorlds().getFirst());
+			for (int i = 0; i < 8; i++) {
+				assertTrue(Arrays.equals(Files.readAllBytes(world.resolve("region/r." + i + ".1.mca")), Files.readAllBytes(copy.resolve("region/r." + i + ".1.mca"))));
+			}
+		} finally {
+			Sync.maxPush = limit;
+		}
 	}
 
 	@Test

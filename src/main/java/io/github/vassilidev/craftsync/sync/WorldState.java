@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 /** Saved inside a synced world folder: its branch online and the version this computer last had in common with it. */
@@ -18,6 +19,8 @@ public final class WorldState {
 	static final String FILE = "craftsync.local.json";
 	private static final String PAUSED = FILE + ".off";
 	private static final String BRANCH_PREFIX = "worlds/";
+	// Who is logged in, set by Sync: there is one account per game.
+	static volatile Supplier<@Nullable String> account = () -> null;
 
 	String branch;
 	String name;
@@ -28,6 +31,8 @@ public final class WorldState {
 	long synced;
 	// Folder the state was written in: a copy of the folder made outside the game must not push to the same branch.
 	@Nullable String folder;
+	// Account whose repository holds the world: a world folder shared with a friend must not sync to the friend's account.
+	@Nullable String owner;
 	Map<String, FileMeta> files = new TreeMap<>();
 
 	WorldState(String branch, String name) {
@@ -60,11 +65,20 @@ public final class WorldState {
 		return branch.startsWith(BRANCH_PREFIX);
 	}
 
-	/** Null when the world isn't synced, including a folder copied by hand: its state still names the original folder. */
+	/**
+	 * Null when the world isn't synced, including a folder copied by hand, whose state still names the original folder,
+	 * and a world synced by another account.
+	 */
 	public static @Nullable WorldState of(Path world) {
 		WorldState state = read(world.resolve(FILE));
 		boolean copied = state != null && state.folder != null && !state.folder.equals(world.getFileName().toString());
-		return copied ? null : state;
+		return copied || !ours(state) ? null : state;
+	}
+
+	/** A state written before 0.2.4 names no account: it becomes this one's at its next save. */
+	private static boolean ours(@Nullable WorldState state) {
+		String me = account.get();
+		return state == null || state.owner == null || me == null || state.owner.equalsIgnoreCase(me);
 	}
 
 	public static boolean isSynced(Path world) {
@@ -85,7 +99,7 @@ public final class WorldState {
 	/** Sync was stopped on this very folder, not on the original of a folder copied by hand. */
 	static boolean resumable(Path world) {
 		WorldState paused = read(world.resolve(PAUSED));
-		return paused != null && (paused.folder == null || paused.folder.equals(world.getFileName().toString()));
+		return paused != null && ours(paused) && (paused.folder == null || paused.folder.equals(world.getFileName().toString()));
 	}
 
 	static void resume(Path world) throws IOException {
@@ -94,6 +108,9 @@ public final class WorldState {
 
 	void save(Path world) throws IOException {
 		folder = world.getFileName().toString();
+		if (owner == null) {
+			owner = account.get();
+		}
 		Path tmp = world.resolve(FILE + ".tmp");
 		Files.writeString(tmp, Json.GSON.toJson(this));
 		Files.move(tmp, world.resolve(FILE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

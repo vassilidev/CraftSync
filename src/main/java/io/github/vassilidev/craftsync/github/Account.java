@@ -59,13 +59,19 @@ public final class Account {
 		}
 
 		@Override
-		public String url() {
-			return "https://github.com/" + current.login() + "/" + REPO_NAME + ".git";
+		public @Nullable String owner() {
+			Saved saved = current;
+			return saved == null ? null : saved.login();
 		}
 
 		@Override
-		public CredentialsProvider credentials() {
-			return new UsernamePasswordCredentialsProvider("x-access-token", current.token());
+		public String url() throws SyncException {
+			return "https://github.com/" + saved().login() + "/" + REPO_NAME + ".git";
+		}
+
+		@Override
+		public CredentialsProvider credentials() throws SyncException {
+			return new UsernamePasswordCredentialsProvider("x-access-token", saved().token());
 		}
 
 		@Override
@@ -91,7 +97,17 @@ public final class Account {
 	}
 
 	public static String login() {
-		return current.login();
+		Saved saved = current;
+		return saved == null ? "" : saved.login();
+	}
+
+	/** Read once per use: another thread may log out in between, and token and login must come from the same login. */
+	private static Saved saved() throws SyncException {
+		Saved saved = current;
+		if (saved == null) {
+			throw new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
+		}
+		return saved;
 	}
 
 	public static boolean hasClientId() {
@@ -183,7 +199,8 @@ public final class Account {
 	}
 
 	private static byte @Nullable [] readFile(String branch, String path) throws IOException {
-		HttpRequest request = request(current.token(), "/repos/" + current.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(branch))
+		Saved saved = saved();
+		HttpRequest request = request(saved.token(), "/repos/" + saved.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(branch))
 			.header("Accept", "application/vnd.github.raw")
 			.GET()
 			.build();
@@ -197,8 +214,9 @@ public final class Account {
 
 	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. Returns true if the branch was rewritten. */
 	private static boolean pruneHistory(String branch, int keep) throws IOException {
-		String token = current.token();
-		String repo = "/repos/" + current.login() + "/" + REPO_NAME;
+		Saved saved = saved();
+		String token = saved.token();
+		String repo = "/repos/" + saved.login() + "/" + REPO_NAME;
 		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (keep + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
 		if (commits.size() <= keep) {
 			return false;

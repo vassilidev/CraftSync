@@ -60,7 +60,6 @@
 	"craftsync.error.unsafe_path": "La version en ligne contient un fichier qui vise en dehors du dossier du monde, alors rien n'a été écrit. Quelqu'un d'autre a peut-être accès à ton GitHub : révoque CraftSync dans les réglages GitHub, rubrique Applications, change ton mot de passe, puis reconnecte-toi.",
 	"craftsync.error.windows_name": "Un fichier de ce monde, %s, a un nom que Windows refuse, alors rien n'a été écrit. Il vient d'un Mac ou d'un PC Linux : renomme ou supprime ce fichier là-bas, puis renvoie le monde.",
 	"craftsync.error.file_too_big": "%s dépasse 100 Mo, le maximum que GitHub accepte pour un fichier : ce monde ne peut pas être synchronisé. Il reste jouable normalement sur ce PC, et tu peux couper sa synchro dans le menu CraftSync.",
-	"craftsync.error.push_too_big": "Ce monde a plus de 2 Go à envoyer, plus que ce que GitHub accepte d'un coup : il ne peut pas être synchronisé. Il reste jouable normalement sur ce PC, et tu peux couper sa synchro dans le menu CraftSync.",
 	"craftsync.login.repo_public": "Ton repo %s sur GitHub est public : n'importe qui pourrait télécharger tes mondes. Passe-le en privé sur GitHub (Settings, Danger Zone, Change visibility), puis réessaie.",
 	"craftsync.login.expired": "Le code a expiré avant d'être validé. Réessaie : un nouveau code va s'afficher.",
 	"craftsync.login.denied": "La connexion a été refusée sur GitHub. Réessaie et clique sur « Authorize ».",

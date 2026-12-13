@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -37,9 +38,9 @@ import org.jspecify.annotations.Nullable;
 public final class Sync {
 	private static final int KEEP = 10;
 	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
-	// GitHub refuses a file over 100 MiB and a push over 2 GB.
+	// GitHub refuses a file over 100 MiB and a push over 2 GB: a bigger upload goes in parts of at most maxPush.
 	private static final long MAX_FILE = 100L << 20;
-	private static final long MAX_PUSH = 2_000_000_000L;
+	static long maxPush = 1_000_000_000L;
 
 	public enum Plan { PLAY, DOWNLOAD, CONFLICT }
 
@@ -73,6 +74,7 @@ public final class Sync {
 		this.notify = notify;
 		this.git = new GitStore(home, storage);
 		this.machine = new Machine(home);
+		WorldState.account = storage::owner;
 	}
 
 	/** Runs a task on the sync thread, after every task queued before it. */
@@ -427,7 +429,8 @@ public final class Sync {
 		try {
 			// What the push will send: every file the version it replaces doesn't already have.
 			Set<String> online = s.last == null ? Set.of() : Set.copyOf(names(git.readTree(s.last)).values());
-			long fresh = 0;
+			Map<String, Long> fresh = new LinkedHashMap<>();
+			List<ObjectId> parts;
 			Map<String, FileMeta> manifest = new TreeMap<>();
 			Map<String, ObjectId> tree = new TreeMap<>();
 			ObjectId commit;
@@ -443,20 +446,33 @@ public final class Sync {
 						}
 						Activity.progress((float) ++done / changed.size());
 					}
-					if (!online.contains(meta.sha()) && (fresh += meta.size()) > MAX_PUSH) {
-						throw new SyncException(new Message("craftsync.error.push_too_big"), SyncException.Next.BACK);
+					if (!online.contains(meta.sha())) {
+						fresh.putIfAbsent(meta.sha(), meta.size());
 					}
 					manifest.put(path, meta);
 					tree.put(path, ObjectId.fromString(meta.sha()));
 				}
 				tree.put(WorldInfo.FILE, insertInfo(ins, s.state.name, open));
 				commit = GitStore.insertCommit(ins, GitStore.writeTree(ins, tree), s.base, (open ? "💾 " : "✔ ") + machine.host());
+				parts = parts(ins, fresh);
 				ins.flush();
 			}
 			Activity.set(new Message("craftsync.activity.upload", s.state.name));
 			Activity.progress(-1);
 			long bytes = changed.stream().mapToLong(path -> scan.containsKey(path) ? scan.get(path)[0] : 0).sum();
 			LOG.info("Upload of {}: {} files ({}), prepared in {} ms", s.state.name, changed.size(), mb(bytes), System.currentTimeMillis() - start);
+			String side = "upload/" + s.state.branch;
+			if (!parts.isEmpty()) {
+				LOG.info("Upload of {} in {} parts", s.state.name, parts.size() + 1);
+				// Left over by an interrupted upload: its files are online already, only the branch is replaced.
+				ObjectId at = git.remoteHead(side);
+				for (ObjectId part : parts) {
+					if (!git.push(side, part, at)) {
+						throw new IOException("Branch " + side + " moved during the upload");
+					}
+					at = part;
+				}
+			}
 
 			s.state.pending = commit.name();
 			s.state.save(s.world);
@@ -473,10 +489,40 @@ public final class Sync {
 			s.state.synced = System.currentTimeMillis();
 			s.state.save(s.world);
 			LOG.info("Uploaded {} in {} ms", s.state.name, System.currentTimeMillis() - start);
+			if (!parts.isEmpty()) {
+				try {
+					git.deleteBranch(side);
+				} catch (Exception e) {
+					LOG.warn("Could not delete {}: the next big upload of the world replaces it", side, e);
+				}
+			}
 			return true;
 		} finally {
 			Activity.clear();
 		}
+	}
+
+	/**
+	 * Commits on a side branch holding all but the last {@code maxPush} of the new files, each one at most that much more
+	 * than the one before it: pushed in turn, each push only sends what the repository lacks, and the version itself
+	 * comes last with the rest.
+	 */
+	private static List<ObjectId> parts(ObjectInserter ins, Map<String, Long> fresh) throws IOException {
+		List<ObjectId> parts = new ArrayList<>();
+		Map<String, ObjectId> part = new TreeMap<>();
+		long size = 0;
+		ObjectId parent = null;
+		for (Map.Entry<String, Long> blob : fresh.entrySet()) {
+			if (size + blob.getValue() > maxPush && !part.isEmpty()) {
+				parent = GitStore.insertCommit(ins, GitStore.writeTree(ins, part), parent, "part " + (parts.size() + 1));
+				parts.add(parent);
+				part.clear();
+				size = 0;
+			}
+			part.put(blob.getKey(), ObjectId.fromString(blob.getKey()));
+			size += blob.getValue();
+		}
+		return parts;
 	}
 
 	private static String mb(long bytes) {

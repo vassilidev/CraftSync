@@ -60,7 +60,6 @@
 	"craftsync.error.unsafe_path": "The online version contains a file aimed outside the world folder, so nothing was written. Someone else may have access to your GitHub: revoke CraftSync in your GitHub settings under Applications, change your password, then log in again.",
 	"craftsync.error.windows_name": "A file in this world, %s, has a name Windows can't use, so nothing was written. It comes from a Mac or Linux computer: rename or delete that file there, then upload the world again.",
 	"craftsync.error.file_too_big": "%s is over 100 MB, the most GitHub accepts for one file: this world can't be synced. It still plays normally on this computer, and you can turn its sync off in the CraftSync menu.",
-	"craftsync.error.push_too_big": "This world has over 2 GB to upload, more than GitHub accepts at once: it can't be synced. It still plays normally on this computer, and you can turn its sync off in the CraftSync menu.",
 	"craftsync.login.repo_public": "Your %s repository on GitHub is public: anyone could download your worlds. Make it private on GitHub (Settings, Danger Zone, Change visibility), then try again.",
 	"craftsync.login.expired": "The code expired before it was approved. Try again to get a new one.",
 	"craftsync.login.denied": "The login was declined on GitHub. Try again and click \"Authorize\".",

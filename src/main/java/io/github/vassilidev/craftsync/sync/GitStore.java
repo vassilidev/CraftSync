@@ -162,6 +162,22 @@ final class GitStore {
 		return true;
 	}
 
+	/** Removes a branch online and here. */
+	void deleteBranch(String branch) throws Exception {
+		Repository repo = repo();
+		try (Git git = new Git(repo)) {
+			remote(() -> git.push()
+				.setRemote(storage.url())
+				.setCredentialsProvider(storage.credentials())
+				.setTimeout(TIMEOUT_S)
+				.setRefSpecs(new RefSpec(":" + Constants.R_HEADS + branch))
+				.call());
+		}
+		RefUpdate local = repo.updateRef(Constants.R_HEADS + branch);
+		local.setForceUpdate(true);
+		local.delete();
+	}
+
 	/**
 	 * Without a bitmap index JGit only subtracts what the repository has along the new commit's own history, so every save
 	 * resent all files changed since the session began. One gc writes the index; later gcs keep it.
