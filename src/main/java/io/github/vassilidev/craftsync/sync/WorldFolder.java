@@ -4,6 +4,7 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
@@ -258,7 +259,16 @@ public final class WorldFolder {
 	/** A link goes, never what it points to. */
 	static void deleteTree(Path dir) throws IOException {
 		for (Path p : walk(dir).reversed()) {
-			Files.deleteIfExists(p);
+			try {
+				Files.deleteIfExists(p);
+			} catch (AccessDeniedException e) {
+				// Windows won't delete a read-only file: git writes its objects so, and a world may hold some too.
+				if (!p.getFileSystem().supportedFileAttributeViews().contains("dos")) {
+					throw e;
+				}
+				Files.setAttribute(p, "dos:readonly", false, LinkOption.NOFOLLOW_LINKS);
+				Files.deleteIfExists(p);
+			}
 		}
 	}
 

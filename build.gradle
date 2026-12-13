@@ -45,6 +45,10 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+	// The whole failure in the log: the only view of a test failing on the Windows runner.
+	testLogging {
+		exceptionFormat = 'full'
+	}
 }
 
 processResources {
