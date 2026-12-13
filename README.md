@@ -35,7 +35,7 @@ No Realms subscription, no server, no USB stick, no git to install.
 
 | | Step | What you do |
 |:-:|---|---|
-| **1** | 🔑 **Connect GitHub** | In the Singleplayer menu, click **CraftSync** at the top. The mod walks you through it, once per computer. |
+| **1** | 🔑 **Connect GitHub** | In the Singleplayer menu, click the ☁️ cloud at the top, next to the search box. The mod walks you through it, once per computer. |
 | **2** | ☁️ **Pick your worlds** | Click **Sync** next to a world. A small cloud shows up next to its name. |
 | **3** | ⛏️ **Play** | That's it. On your other computer, open CraftSync and click **Download** next to the world. |
 
@@ -76,7 +76,8 @@ No Realms subscription, no server, no USB stick, no git to install.
 **🔐 Private**
 - Worlds live in a private `craftsync-worlds` repository on **your** account
 - The mod creates it on first login
-- Your login token stays on your computer
+- Your login token stays on your computer, in `~/.craftsync/`, readable by your account only and never in the game folder: sharing your modpack doesn't share it
+- GitHub can't limit this kind of app to one repository: the mod only touches `craftsync-worlds`, and you can revoke it anytime in your GitHub settings, under Applications
 
 </td>
 </tr>
@@ -87,7 +88,7 @@ No Realms subscription, no server, no USB stick, no git to install.
 You need **Minecraft 26.3**, **[Fabric Loader](https://fabricmc.net/use/installer/) 0.19.5+** and **[Fabric API](https://modrinth.com/mod/fabric-api)**.
 
 1. Download CraftSync from [Modrinth](https://modrinth.com/mod/craftsync), [CurseForge](https://www.curseforge.com/minecraft/mc-mods/craftsync) or the [latest GitHub release](https://github.com/vassilidev/CraftSync/releases/latest) and drop the `.jar` into your `mods` folder. Launchers like Prism, Modrinth App or the CurseForge app can install it for you.
-2. Start the game, open **Singleplayer** and click **CraftSync**. No world yet? A cloud button sits in the top right of the **Create World** screen.
+2. Start the game, open **Singleplayer** and click the ☁️ cloud next to the search box. No world yet? A cloud button sits in the top right of the **Create World** screen.
 3. The first time, the in-game guide helps you create a small GitHub app (about two minutes) and log in. Use the same Client ID on all your computers.
 
 <details>

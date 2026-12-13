@@ -4,7 +4,6 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -17,10 +16,12 @@ import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheBuilder;
 import org.eclipse.jgit.dircache.DirCacheEntry;
+import org.eclipse.jgit.errors.CorruptObjectException;
 import org.eclipse.jgit.internal.JGitText;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.FileMode;
+import org.eclipse.jgit.lib.ObjectChecker;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.lib.ObjectReader;
@@ -38,6 +39,7 @@ import org.eclipse.jgit.transport.RefLeaseSpec;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
 import org.eclipse.jgit.treewalk.TreeWalk;
+import org.eclipse.jgit.util.SystemReader;
 import org.jspecify.annotations.Nullable;
 
 /** The local git cache of the worlds, and every exchange with the repository online. */
@@ -127,7 +129,11 @@ final class GitStore {
 		Repository repo = repo();
 		RefUpdate local = repo.updateRef(Constants.R_HEADS + branch);
 		local.setNewObjectId(commit);
-		local.forceUpdate();
+		// A ref left locked by a crash would otherwise push the old commit and report it as sent.
+		RefUpdate.Result moved = local.forceUpdate();
+		if (moved != RefUpdate.Result.NEW && moved != RefUpdate.Result.FORCED && moved != RefUpdate.Result.NO_CHANGE) {
+			throw new IOException("Local branch " + branch + " not updated: " + moved);
+		}
 		ensureBitmaps(repo);
 
 		Iterable<PushResult> results;
@@ -173,15 +179,26 @@ final class GitStore {
 		LOG.info("Local cache indexed in {} ms", System.currentTimeMillis() - start);
 	}
 
-	/** The files of a version, without the info file the mod adds to it. */
-	Map<String, ObjectId> readTree(RevCommit commit) throws Exception {
+	/**
+	 * The files of a version, without the info file the mod adds to it. Every path is checked here, the one place they
+	 * come from: anyone who can push to the repository could otherwise name a file {@code ../../mods/x.jar}.
+	 */
+	Map<String, ObjectId> readTree(ObjectId commit) throws Exception {
 		Map<String, ObjectId> files = new TreeMap<>();
-		try (TreeWalk walk = new TreeWalk(repo())) {
-			walk.addTree(commit.getTree());
+		ObjectChecker checker = new ObjectChecker().setSafeForWindows(SystemReader.getInstance().isWindows());
+		try (RevWalk revs = new RevWalk(repo()); TreeWalk walk = new TreeWalk(repo())) {
+			walk.addTree(revs.parseCommit(commit).getTree());
 			walk.setRecursive(true);
 			while (walk.next()) {
-				if (!walk.getPathString().equals(WorldInfo.FILE)) {
-					files.put(walk.getPathString(), walk.getObjectId(0));
+				String path = walk.getPathString();
+				try {
+					checker.checkPath(path);
+				} catch (CorruptObjectException e) {
+					LOG.warn("Refusing version {}: unsafe path {}", commit.name(), path, e);
+					throw new SyncException(new Message("craftsync.error.unsafe_path"), SyncException.Next.BACK);
+				}
+				if (!path.equals(WorldInfo.FILE)) {
+					files.put(path, walk.getObjectId(0));
 				}
 			}
 		}
@@ -193,8 +210,7 @@ final class GitStore {
 			if (walk == null) {
 				return null;
 			}
-			byte[] json = repo().open(walk.getObjectId(0), Constants.OBJ_BLOB).getBytes();
-			return Json.GSON.fromJson(new String(json, StandardCharsets.UTF_8), WorldInfo.class);
+			return WorldInfo.parse(repo().open(walk.getObjectId(0), Constants.OBJ_BLOB).getBytes());
 		}
 	}
 
@@ -253,7 +269,8 @@ final class GitStore {
 			return call.call();
 		} catch (TransportException e) {
 			String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
-			if (message.contains("not authorized") || message.contains("authentication")) {
+			// A proxy asking for its own password says nothing about the GitHub token.
+			if ((message.contains("not authorized") || message.contains("authentication")) && !message.contains("proxy")) {
 				throw storage.refused();
 			}
 			throw e;

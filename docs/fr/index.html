@@ -350,6 +350,7 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .shots img { display: block; width: 100%; height: auto; image-rendering: auto; }
 .shots figcaption { margin-top: 6px; font-size: 15px; line-height: 1.4; }
 @media (max-width: 640px) { .shots { grid-template-columns: 1fr; } }
+
 /* Screenshot viewer */
 .viewer { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 16px 76px; border: 0; color: #fff; background: rgba(0, 0, 0, .88); }
 .viewer[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
@@ -590,7 +591,7 @@ details p { margin: 0 0 14px 38px !important; }
 			</div>
 			<p class="hint">Survole ou touche une case pour voir l'ingrédient.</p>
 			<ol class="steps">
-				<li><p><b>Connecte GitHub</b>Dans le menu Solo, clique sur « CraftSync » en haut. Le mod te guide pas à pas, une seule fois par PC.</p></li>
+				<li><p><b>Connecte GitHub</b>Dans le menu Solo, clique sur le nuage en haut, à côté de la recherche. Le mod te guide pas à pas, une seule fois par PC.</p></li>
 				<li><p><b>Choisis tes mondes</b>Clique sur « Synchroniser » à côté d'un monde. Un petit nuage apparaît à côté de son nom.</p></li>
 				<li><p><b>Joue</b>Le reste se fait tout seul. Sur l'autre PC, ouvre CraftSync et clique sur « Récupérer » à côté du monde.</p></li>
 			</ol>
@@ -646,7 +647,7 @@ details p { margin: 0 0 14px 38px !important; }
 			<p>Il te faut Minecraft 26.3 avec <a href="https://fabricmc.net/use/installer/">Fabric</a> et <a href="https://modrinth.com/mod/fabric-api">Fabric API</a>.</p>
 			<ol class="steps">
 				<li><p><b>Télécharge le mod</b>Prends la dernière version sur <a href="https://modrinth.com/mod/craftsync">Modrinth</a>, <a href="https://www.curseforge.com/minecraft/mc-mods/craftsync">CurseForge</a> ou <a href="https://github.com/vassilidev/CraftSync/releases/latest">GitHub</a> et mets le fichier .jar dans le dossier mods de Minecraft.</p></li>
-				<li><p><b>Ouvre le menu CraftSync</b>Lance le jeu, va dans Solo et clique sur « CraftSync ». Pas encore de monde ? Un bouton nuage est en haut à droite de l'écran de création.</p></li>
+				<li><p><b>Ouvre le menu CraftSync</b>Lance le jeu, va dans Solo et clique sur le nuage à côté de la recherche. Pas encore de monde ? Un bouton nuage est en haut à droite de l'écran de création.</p></li>
 				<li><p><b>Suis le guide</b>La première fois, le mod t'aide à créer ton app GitHub (deux minutes) puis à te connecter. Sur ton autre PC, connecte-toi et clique sur « Récupérer » à côté de ton monde.</p></li>
 			</ol>
 		</section>
@@ -671,7 +672,7 @@ details p { margin: 0 0 14px 38px !important; }
 			</details>
 			<details>
 				<summary>Mon compte GitHub est en sécurité ?</summary>
-				<p>Le jeton de connexion reste sur ton PC, dans config/craftsync.json. GitHub demande l'accès à tes repos pour que le mod puisse créer le sien. Tu peux le révoquer quand tu veux dans les réglages GitHub, rubrique Applications.</p>
+				<p>Le jeton de connexion reste sur ton PC, dans un dossier .craftsync de ton dossier utilisateur que seul ton compte peut lire. Il n'est jamais dans le dossier du jeu : partager ton modpack ne le partage jamais. GitHub ne sait pas limiter ce genre d'app à un seul repo, alors il demande l'accès à tous : le mod ne touche qu'à craftsync-worlds. Tu peux le révoquer quand tu veux dans les réglages GitHub, rubrique Applications.</p>
 			</details>
 			<details>
 				<summary>Ça prend combien de place sur GitHub ?</summary>

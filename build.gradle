@@ -19,7 +19,7 @@ loom {
 }
 
 fabricApi {
-	// `./gradlew runClientGameTest` plays a tour of every CraftSync screen and saves screenshots (needs a logged-in config).
+	// `./gradlew runClientGameTest` plays a tour of every CraftSync screen and saves screenshots (needs a CraftSync login on this computer).
 	configureTests {
 		createSourceSet = true
 		modId = "craftsync-tour"

@@ -26,15 +26,12 @@ public final class MenuButtons {
 
 	private MenuButtons() {}
 
-	/** Next to the search box of the world list, with its name when there is room for it. */
+	/** The cloud next to the search box of the world list. */
 	static void addToWorldList(Minecraft client, Screen screen, int width) {
 		refreshSyncedIds(client);
-		Component label = Component.translatable("craftsync.title");
-		int labelled = client.font.width(label) + 30;
-		boolean room = width / 2 + 104 + labelled <= width - 4;
-		SpriteIconButton button = SpriteIconButton.builder(label, b -> client.gui.setScreen(new SyncScreen(screen)), !room)
+		SpriteIconButton button = SpriteIconButton.builder(Component.translatable("craftsync.title"), b -> client.gui.setScreen(new SyncScreen(screen)), true)
 			.sprite(CraftSyncClient.CLOUD, 16, 16)
-			.width(room ? labelled : 20)
+			.width(20)
 			.build();
 		button.setTooltip(Tooltip.create(Component.translatable("craftsync.open.tooltip")));
 		button.setPosition(width / 2 + 104, 22);

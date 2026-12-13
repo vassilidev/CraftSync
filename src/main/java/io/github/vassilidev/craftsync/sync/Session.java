@@ -5,11 +5,14 @@ import static io.github.vassilidev.craftsync.sync.WorldFolder.names;
 import static io.github.vassilidev.craftsync.sync.WorldFolder.sameContent;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -54,6 +57,7 @@ final class Session {
 				// The branch is gone (deleted, or another account): the first save sends the whole world.
 				manifest = Map.of();
 				LOG.info("{} is not online yet: the first save uploads all of it", state.name);
+				prime();
 				return;
 			}
 			base = git.fetch(state.branch, head);
@@ -87,6 +91,7 @@ final class Session {
 					state.pending = null;
 				}
 				state.save(world);
+				prime();
 				LOG.info("Session ready: {}", state.name);
 			} else {
 				LOG.info("{} was pushed from another computer meanwhile: uploads paused", state.name);
@@ -99,6 +104,50 @@ final class Session {
 		} finally {
 			busy = false;
 		}
+	}
+
+	/**
+	 * Hashes what changed since the last upload here, on the sync thread, so the next save only copies on the server thread
+	 * what the game wrote since. Without it, turning sync on mid-game copies the whole world while the game is frozen.
+	 */
+	private void prime() {
+		Map<String, long[]> scan;
+		try {
+			scan = WorldFolder.scan(world);
+		} catch (IOException e) {
+			return;
+		}
+		Set<String> changed = WorldFolder.changedSince(scan, manifest);
+		if (changed.isEmpty()) {
+			return;
+		}
+		long start = System.currentTimeMillis();
+		Map<String, FileMeta> primed = new TreeMap<>(manifest);
+		Activity.set(new Message("craftsync.activity.prepare", state.name));
+		try (ObjectInserter ins = sync.git.inserter()) {
+			int done = 0;
+			for (String path : changed) {
+				Activity.progress((float) done++ / changed.size());
+				long[] stat = scan.get(path);
+				try (InputStream in = Files.newInputStream(world.resolve(path))) {
+					String sha = ins.insert(Constants.OBJ_BLOB, stat[0], in).name();
+					// Written by the game while we read it: the copy may be torn, the next save takes it instead.
+					if (WorldFolder.unchanged(world, scan, Set.of(path))) {
+						primed.put(path, new FileMeta(stat[0], stat[1], sha));
+					}
+				} catch (IOException e) {
+					LOG.debug("Left {} to the next save", path, e);
+				}
+			}
+			ins.flush();
+		} catch (Exception e) {
+			LOG.warn("Could not prepare {} ahead of the first save", state.name, e);
+			return;
+		} finally {
+			Activity.clear();
+		}
+		manifest = primed;
+		LOG.info("{}: {} files prepared ahead of the first save in {} ms", state.name, changed.size(), System.currentTimeMillis() - start);
 	}
 
 	private void pause() {
@@ -172,9 +221,17 @@ final class Session {
 				sync.notify.accept(new Message("craftsync.toast.sent", state.name));
 			}
 		} catch (Exception e) {
-			LOG.warn("Autosave upload failed, will retry at next save", e);
-			if (announced) {
-				sync.notify.accept(SyncException.describe(e));
+			SyncException known = SyncException.find(e);
+			if (known != null) {
+				// Too big for GitHub, login gone: the next save can't do better, so say it once and stop.
+				LOG.warn("Upload of {} stopped for this session", state.name, e);
+				broken = true;
+				sync.notify.accept(known.text);
+			} else {
+				LOG.warn("Autosave upload failed, will retry at next save", e);
+				if (announced) {
+					sync.notify.accept(SyncException.describe(e));
+				}
 			}
 		} finally {
 			busy = false;

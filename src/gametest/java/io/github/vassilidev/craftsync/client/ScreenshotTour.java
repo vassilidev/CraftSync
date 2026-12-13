@@ -22,7 +22,7 @@ import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 
 /**
  * Walks through every CraftSync screen with a few demo worlds and saves screenshots for the website and the mod pages.
- * Needs a logged-in config/craftsync.json in build/run/clientGameTest; the demo worlds are uploaded to that account,
+ * Needs a CraftSync login on this computer (~/.craftsync/account.json); the demo worlds are uploaded to that account,
  * delete their branches afterwards.
  */
 public class ScreenshotTour implements FabricClientGameTest {
@@ -31,7 +31,7 @@ public class ScreenshotTour implements FabricClientGameTest {
 	@Override
 	public void runTest(ClientGameTestContext context) {
 		if (!Account.connected()) {
-			throw new IllegalStateException("Copy a logged-in config/craftsync.json into build/run/clientGameTest/config first");
+			throw new IllegalStateException("Log in to CraftSync once in the game first");
 		}
 		context.getInput().resizeWindow(1920, 1080);
 		context.runOnClient(mc -> {

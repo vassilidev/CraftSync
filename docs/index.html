@@ -350,6 +350,7 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .shots img { display: block; width: 100%; height: auto; image-rendering: auto; }
 .shots figcaption { margin-top: 6px; font-size: 15px; line-height: 1.4; }
 @media (max-width: 640px) { .shots { grid-template-columns: 1fr; } }
+
 /* Screenshot viewer */
 .viewer { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 16px 76px; border: 0; color: #fff; background: rgba(0, 0, 0, .88); }
 .viewer[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
@@ -590,7 +591,7 @@ details p { margin: 0 0 14px 38px !important; }
 			</div>
 			<p class="hint">Hover or tap a slot to see the ingredient.</p>
 			<ol class="steps">
-				<li><p><b>Connect GitHub</b>In the Singleplayer menu, click “CraftSync” at the top. The mod walks you through it, once per computer.</p></li>
+				<li><p><b>Connect GitHub</b>In the Singleplayer menu, click the cloud at the top, next to the search box. The mod walks you through it, once per computer.</p></li>
 				<li><p><b>Pick your worlds</b>Click “Sync” next to a world. A small cloud appears next to its name.</p></li>
 				<li><p><b>Play</b>The rest happens on its own. On your other computer, open CraftSync and click “Download” next to the world.</p></li>
 			</ol>
@@ -646,7 +647,7 @@ details p { margin: 0 0 14px 38px !important; }
 			<p>You need Minecraft 26.3 with <a href="https://fabricmc.net/use/installer/">Fabric</a> and <a href="https://modrinth.com/mod/fabric-api">Fabric API</a>.</p>
 			<ol class="steps">
 				<li><p><b>Download the mod</b>Grab the latest version on <a href="https://modrinth.com/mod/craftsync">Modrinth</a>, <a href="https://www.curseforge.com/minecraft/mc-mods/craftsync">CurseForge</a> or <a href="https://github.com/vassilidev/CraftSync/releases/latest">GitHub</a> and drop the .jar file into Minecraft's mods folder.</p></li>
-				<li><p><b>Open the CraftSync menu</b>Start the game, go to Singleplayer and click “CraftSync”. No world yet? A cloud button sits in the top right of the world creation screen.</p></li>
+				<li><p><b>Open the CraftSync menu</b>Start the game, go to Singleplayer and click the cloud next to the search box. No world yet? A cloud button sits in the top right of the world creation screen.</p></li>
 				<li><p><b>Follow the guide</b>The first time, the mod helps you create your GitHub app (two minutes), then log in. On your other computer, log in and click “Download” next to your world.</p></li>
 			</ol>
 		</section>
@@ -671,7 +672,7 @@ details p { margin: 0 0 14px 38px !important; }
 			</details>
 			<details>
 				<summary>Is my GitHub account safe?</summary>
-				<p>The login token stays on your computer, in config/craftsync.json. GitHub asks for access to your repositories so the mod can create its own. You can revoke it at any time in your GitHub settings, under Applications.</p>
+				<p>The login token stays on your computer, in a .craftsync folder in your user folder that only your account can read. It is never in the game folder, so sharing your modpack never shares it. GitHub can't limit this kind of app to a single repository, so it asks for access to all of them: the mod only ever touches craftsync-worlds. You can revoke it at any time in your GitHub settings, under Applications.</p>
 			</details>
 			<details>
 				<summary>How much space does it take on GitHub?</summary>

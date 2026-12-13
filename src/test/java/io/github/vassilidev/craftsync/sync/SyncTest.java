@@ -19,8 +19,15 @@ import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectInserter;
+import org.eclipse.jgit.lib.RefUpdate;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.lib.TreeFormatter;
 import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -247,6 +254,58 @@ class SyncTest {
 		a.end();
 		drain(a);
 		assertEquals(fromB, remote.head(WorldState.of(worlds[0]).branch).name());
+	}
+
+	@Test
+	void aFileNameLeavingTheWorldIsRefused() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		String branch = WorldState.of(worlds[1]).branch;
+		// Someone with access to the repository pushes "../evil.jar": git itself accepts it.
+		try (Repository repo = new FileRepositoryBuilder().setGitDir(tmp.resolve("remote.git").toFile()).build();
+			ObjectInserter ins = repo.newObjectInserter()) {
+			ObjectId blob = ins.insert(Constants.OBJ_BLOB, "evil".getBytes());
+			TreeFormatter up = new TreeFormatter();
+			up.append("evil.jar", FileMode.REGULAR_FILE, blob);
+			TreeFormatter root = new TreeFormatter();
+			root.append("..", FileMode.TREE, ins.insert(up));
+			root.append("level.dat", FileMode.REGULAR_FILE, blob);
+			ObjectId commit = GitStore.insertCommit(ins, ins.insert(root), remote.head(branch), "evil");
+			ins.flush();
+			RefUpdate ref = repo.updateRef(Constants.R_HEADS + branch);
+			ref.setNewObjectId(commit);
+			ref.forceUpdate();
+		}
+
+		Sync.Check check = b.check(worlds[1]);
+		SyncException refused = assertThrows(SyncException.class, () -> b.download(worlds[1], check.head()));
+		assertEquals("craftsync.error.unsafe_path", refused.text.key());
+		assertFalse(Files.exists(worlds[1].resolveSibling("evil.jar")));
+		assertFalse(Files.exists(tmp.resolve("b/evil.jar")));
+		assertEquals("level", read(worlds[1], "level.dat"));
+	}
+
+	@Test
+	void turningSyncOnMidGameOnlyCopiesWhatTheGameWroteSince() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		FakeGame game = new FakeGame();
+		a.enableOpenWorld(world, "Monde", game);
+		drain(a);
+		drain(a);
+		assertEquals(1, game.saves.get(), "the upload is asked for right away");
+
+		write(world, "region/r.0.0.mca", "played meanwhile");
+		a.onSave(true);
+		try (Stream<Path> staged = Files.walk(tmp.resolve("a/staging"))) {
+			assertEquals(List.of("r.0.0.mca"), staged.filter(Files::isRegularFile).map(f -> f.getFileName().toString()).toList());
+		}
+		drain(a);
+		String branch = WorldState.of(world).branch;
+		assertEquals("level", new String(remote.readFile(branch, "level.dat")));
+		assertEquals("played meanwhile", new String(remote.readFile(branch, "region/r.0.0.mca")));
+		assertTrue(toasted("craftsync.toast.sent"));
 	}
 
 	@Test

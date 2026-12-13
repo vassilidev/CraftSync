@@ -37,6 +37,9 @@ import org.jspecify.annotations.Nullable;
 public final class Sync {
 	private static final int KEEP = 10;
 	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
+	// GitHub refuses a file over 100 MiB and a push over 2 GB.
+	private static final long MAX_FILE = 100L << 20;
+	private static final long MAX_PUSH = 2_000_000_000L;
 
 	public enum Plan { PLAY, DOWNLOAD, CONFLICT }
 
@@ -232,8 +235,9 @@ public final class Sync {
 		List<RemoteWorld> worlds = new ArrayList<>();
 		for (String branch : git.remoteBranches()) {
 			byte[] json = storage.readFile(branch, WorldInfo.FILE);
-			if (json != null) {
-				worlds.add(new RemoteWorld(branch, Json.GSON.fromJson(new String(json, StandardCharsets.UTF_8), WorldInfo.class)));
+			WorldInfo info = json == null ? null : WorldInfo.parse(json);
+			if (info != null) {
+				worlds.add(new RemoteWorld(branch, info));
 			}
 		}
 		worlds.sort(Comparator.comparingLong((RemoteWorld w) -> w.info().time()).reversed());
@@ -343,7 +347,7 @@ public final class Sync {
 				} catch (Exception e) {
 					LOG.warn("Final upload failed", e);
 					if (!warnIfUnreadable(e)) {
-						notify.accept(new Message("craftsync.toast.upload_failed"));
+						notify.accept(SyncException.find(e) != null ? SyncException.describe(e) : new Message("craftsync.toast.upload_failed"));
 					}
 				} finally {
 					finishing = false;
@@ -404,9 +408,17 @@ public final class Sync {
 
 	/** Builds a commit of the world and pushes it; false when another computer pushed in between, so nothing was overwritten. */
 	boolean upload(Session s, Map<String, long[]> scan, Set<String> changed, Path source, boolean open) throws Exception {
+		for (Map.Entry<String, long[]> e : scan.entrySet()) {
+			if (e.getValue()[0] > MAX_FILE) {
+				throw new SyncException(new Message("craftsync.error.file_too_big", e.getKey()), SyncException.Next.BACK);
+			}
+		}
 		Activity.set(new Message("craftsync.activity.prepare", s.state.name));
 		long start = System.currentTimeMillis();
 		try {
+			// What the push will send: every file the version it replaces doesn't already have.
+			Set<String> online = s.last == null ? Set.of() : Set.copyOf(names(git.readTree(s.last)).values());
+			long fresh = 0;
 			Map<String, FileMeta> manifest = new TreeMap<>();
 			Map<String, ObjectId> tree = new TreeMap<>();
 			ObjectId commit;
@@ -421,6 +433,9 @@ public final class Sync {
 							meta = new FileMeta(e.getValue()[0], e.getValue()[1], ins.insert(Constants.OBJ_BLOB, Files.size(file), in).name());
 						}
 						Activity.progress((float) ++done / changed.size());
+					}
+					if (!online.contains(meta.sha()) && (fresh += meta.size()) > MAX_PUSH) {
+						throw new SyncException(new Message("craftsync.error.push_too_big"), SyncException.Next.BACK);
 					}
 					manifest.put(path, meta);
 					tree.put(path, ObjectId.fromString(meta.sha()));
@@ -442,7 +457,12 @@ public final class Sync {
 				// The repository may have taken our previous push even though its reply got lost. Then the remote is our own
 				// snapshot, and this newer full snapshot can safely go on top of it.
 				ObjectId head = unconfirmed == null ? null : git.remoteHead(s.state.branch);
-				if (head == null || !head.name().equals(unconfirmed) || !git.push(s.state.branch, commit, head)) {
+				boolean ours = head != null && head.name().equals(unconfirmed);
+				if (ours) {
+					// Remembered before pushing again: if this push's reply is lost too, the next lease still matches.
+					s.last = head;
+				}
+				if (!ours || !git.push(s.state.branch, commit, head)) {
 					LOG.info("Upload of {} refused: the repository has a version from another computer", s.state.name);
 					return false;
 				}

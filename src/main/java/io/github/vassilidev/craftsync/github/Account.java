@@ -22,6 +22,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.loader.api.FabricLoader;
@@ -33,7 +34,9 @@ import org.jspecify.annotations.Nullable;
 public final class Account {
 	private static final String REPO_NAME = "craftsync-worlds";
 
-	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
+	// Outside the game folder: modpack exports often include config/, and the token opens every repository of the account.
+	private static final Path FILE = Path.of(System.getProperty("user.home"), ".craftsync", "account.json");
+	private static final Path OLD_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
 	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -94,8 +97,9 @@ public final class Account {
 		return !clientId().isBlank();
 	}
 
+	/** GitHub's Client ID formats only: the setup screen picks it up from the clipboard, which may hold a password. */
 	public static boolean looksLikeClientId(String value) {
-		return value.strip().matches("[A-Za-z0-9.]{16,40}");
+		return value.strip().matches("[OI]v23li[A-Za-z0-9]{14}|Iv1\\.[0-9a-f]{16}|[0-9a-f]{20}");
 	}
 
 	public static void setClientId(String value) throws IOException {
@@ -123,13 +127,18 @@ public final class Account {
 
 	public static DeviceCode startLogin() throws IOException {
 		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + "&scope=repo"), HttpResponse.BodyHandlers.ofString());
-		JsonObject o = response.statusCode() < 300 ? JsonParser.parseString(response.body()).getAsJsonObject() : null;
-		if (o == null || o.has("error")) {
-			// Unknown id or device flow not enabled: drop a pasted id so the setup guide shows up again.
+		JsonObject o = parseObject(response.body());
+		String error = o != null && o.has("error") ? o.get("error").getAsString() : null;
+		// GitHub answers 404 to an unknown id. Only then, or without device flow, drop a pasted id so the setup guide shows
+		// up again: a busy or rate-limited GitHub says nothing about the id.
+		if (response.statusCode() == 404 || "device_flow_disabled".equals(error) || "incorrect_client_credentials".equals(error)) {
 			if (builtInClientId().isBlank()) {
 				Files.deleteIfExists(CLIENT_ID_FILE);
 			}
 			throw new SyncException(new Message("craftsync.login.bad_client_id"), SyncException.Next.FIX_IN_MENU);
+		}
+		if (response.statusCode() >= 300 || o == null || error != null) {
+			throw new IOException("Device code request failed: " + response.statusCode() + " " + error);
 		}
 		return new DeviceCode(o.get("device_code").getAsString(), o.get("user_code").getAsString(), o.get("verification_uri").getAsString(), o.get("interval").getAsInt());
 	}
@@ -162,7 +171,7 @@ public final class Account {
 		String login = api(token, "GET", "/user", null).get("login").getAsString();
 		ensureRepo(token, login);
 		Saved saved = new Saved(token, login);
-		Files.writeString(FILE, GSON.toJson(saved));
+		save(saved);
 		current = saved;
 		return true;
 	}
@@ -229,8 +238,12 @@ public final class Account {
 			body.addProperty("auto_init", true);
 			body.addProperty("description", "Minecraft worlds synced by CraftSync");
 			api(token, "POST", "/user/repos", body);
-		} else {
-			check(repo.statusCode(), REPO_NAME);
+			return;
+		}
+		check(repo.statusCode(), REPO_NAME);
+		JsonObject existing = parseObject(repo.body());
+		if (existing == null || !existing.has("private") || !existing.get("private").getAsBoolean()) {
+			throw new SyncException(new Message("craftsync.login.repo_public", REPO_NAME), SyncException.Next.RETRY);
 		}
 	}
 
@@ -313,8 +326,34 @@ public final class Account {
 		return URLEncoder.encode(value, StandardCharsets.UTF_8);
 	}
 
+	private static @Nullable JsonObject parseObject(String body) {
+		try {
+			JsonElement json = JsonParser.parseString(body);
+			return json.isJsonObject() ? json.getAsJsonObject() : null;
+		} catch (RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static void save(Saved saved) throws IOException {
+		Files.createDirectories(FILE.getParent());
+		Files.deleteIfExists(FILE);
+		if (FILE.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			// Created readable by this account only before the token goes in.
+			Files.createFile(FILE, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+		}
+		Files.writeString(FILE, GSON.toJson(saved));
+	}
+
 	private static @Nullable Saved load() {
 		try {
+			// Up to 0.2.1 the token lived in config/: move it out, and remove copies left in other game folders.
+			if (Files.exists(OLD_FILE)) {
+				if (!Files.exists(FILE)) {
+					save(GSON.fromJson(Files.readString(OLD_FILE), Saved.class));
+				}
+				Files.delete(OLD_FILE);
+			}
 			return Files.exists(FILE) ? GSON.fromJson(Files.readString(FILE), Saved.class) : null;
 		} catch (IOException | RuntimeException e) {
 			LOG.warn("Ignoring unreadable {}", FILE, e);

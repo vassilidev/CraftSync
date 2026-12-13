@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2 - 2026-12-13
+
+- Your GitHub login now lives in a `.craftsync` folder in your user folder, readable by your account only, instead of the game's `config` folder: sharing a modpack can no longer share it. It moves there by itself
+- The world list shows just the cloud button, next to the search box
+- Turning sync on from the pause menu no longer freezes the game while the world is copied
+- A world GitHub can't take (a file over 100 MB, or more than 2 GB to upload at once) now says so clearly instead of failing again at every save
+- An online version with a file name pointing outside the world folder is refused: nothing is written
+- Logging in refuses a `craftsync-worlds` repository that is public
+- A busy GitHub no longer erases your Client ID
+- Fixes: a rare false "changed elsewhere" after two failed uploads in a row, a broken world info file online, a proxy asking for its password logging you out
+
 ## 0.2.1
 
 - The mod's page in Mod Menu links to the website, Modrinth, CurseForge and bug reports
