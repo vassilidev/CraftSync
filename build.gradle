@@ -18,6 +18,18 @@ loom {
 	}
 }
 
+fabricApi {
+	// `./gradlew runClientGameTest` plays a tour of every CraftSync screen and saves screenshots (needs a logged-in config).
+	configureTests {
+		createSourceSet = true
+		modId = "craftsync-tour"
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = true
+		clearRunDirectory = false
+	}
+}
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"

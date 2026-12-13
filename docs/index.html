@@ -335,6 +335,14 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .toast b { display: block; color: var(--gold); font-size: 18px; font-weight: 600; line-height: 1.3; }
 .toast span { font-size: 14.5px; line-height: 1.5; }
 
+/* Screenshots */
+.shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 6px 0 0; }
+.shots figure { margin: 0; }
+.shots a { display: block; padding: 4px; background: var(--slot); box-shadow: inset 3px 3px 0 var(--slot-lo), inset -3px -3px 0 #fff; }
+.shots img { display: block; width: 100%; height: auto; image-rendering: auto; }
+.shots figcaption { margin-top: 6px; font-size: 15px; line-height: 1.4; }
+@media (max-width: 640px) { .shots { grid-template-columns: 1fr; } }
+
 /* Code */
 pre {
 	margin: 10px 0 0;
@@ -589,6 +597,16 @@ details p { margin: 0 0 14px 38px !important; }
 				<li class="toast"><img src="img/shield.png" alt=""><div><b>Nothing lost</b><span>Downloads go through a temporary folder: a dropped connection never leaves a half-written world.</span></div></li>
 				<li class="toast"><img src="img/lock.png" alt=""><div><b>Private</b><span>Your worlds go to a private repository on your GitHub account. The mod creates it for you.</span></div></li>
 			</ul>
+		</section>
+
+		<section class="gui" id="screenshots" aria-labelledby="screenshots-title">
+			<h2 id="screenshots-title">In game</h2>
+			<div class="shots">
+				<figure><a href="img/shots/craftsync-screen.webp"><img src="img/shots/craftsync-screen.webp" width="1280" height="720" loading="lazy" alt="The CraftSync screen listing worlds on this computer and online"></a><figcaption>One screen for every world: on this computer and online.</figcaption></figure>
+				<figure><a href="img/shots/world-list.webp"><img src="img/shots/world-list.webp" width="1280" height="720" loading="lazy" alt="The Singleplayer list with a cloud next to synced worlds"></a><figcaption>A cloud next to each synced world.</figcaption></figure>
+				<figure><a href="img/shots/pause-menu.webp"><img src="img/shots/pause-menu.webp" width="1280" height="720" loading="lazy" alt="The pause menu with an Upload now button"></a><figcaption>“Upload now” in the pause menu, with the last sync time.</figcaption></figure>
+				<figure><a href="img/shots/uploading.webp"><img src="img/shots/uploading.webp" width="1280" height="720" loading="lazy" alt="The pause menu while uploading, at 22 percent"></a><figcaption>Uploads run in the background and show their progress.</figcaption></figure>
+			</div>
 		</section>
 
 		<section class="gui" id="install" aria-labelledby="install-title">

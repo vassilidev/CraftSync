@@ -38,6 +38,16 @@ Never copy a snippet written for another Minecraft version: check the real signa
 
 Check the whole loop once: log in, sync a world, play, close, then on a second game folder (or after deleting the world) download it and see the same world. Open the pause menu and press **Upload now**.
 
+New screenshots for the website and the mod pages, once the screens changed:
+
+```bash
+cp ~/.minecraft/config/craftsync*.* build/run/clientGameTest/config/   # a logged-in account
+./gradlew runClientGameTest                     # English, in build/run/clientGameTest/screenshots
+TOUR_LANG=fr_fr ./gradlew runClientGameTest      # French
+```
+
+The tour uploads a few demo worlds to that account: delete their `worlds/…` branches afterwards.
+
 ## 4. Release
 
 1. Set `version` in `gradle.properties` (for example `0.3.0`).

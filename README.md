@@ -24,6 +24,13 @@ CraftSync is a client-side Fabric mod that keeps your singleplayer worlds in syn
 
 No USB stick, no folder to copy, no git to install.
 
+<p align="center">
+<img src="docs/img/shots/craftsync-screen.webp" width="49%" alt="The CraftSync screen: worlds on this computer and online">
+<img src="docs/img/shots/world-list.webp" width="49%" alt="A cloud next to each synced world in the Singleplayer list">
+<img src="docs/img/shots/pause-menu.webp" width="49%" alt="Upload now in the pause menu">
+<img src="docs/img/shots/uploading.webp" width="49%" alt="Upload progress in the pause menu">
+</p>
+
 ## 🎮 How it works
 
 | | Step | What you do |

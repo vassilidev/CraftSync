@@ -1,0 +1,13 @@
+{
+	"schemaVersion": 1,
+	"id": "craftsync-tour",
+	"version": "1.0.0",
+	"name": "CraftSync screenshot tour",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": ["io.github.vassilidev.craftsync.client.ScreenshotTour"]
+	},
+	"depends": {
+		"craftsync": "*"
+	}
+}

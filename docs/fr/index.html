@@ -335,6 +335,14 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .toast b { display: block; color: var(--gold); font-size: 18px; font-weight: 600; line-height: 1.3; }
 .toast span { font-size: 14.5px; line-height: 1.5; }
 
+/* Captures */
+.shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 6px 0 0; }
+.shots figure { margin: 0; }
+.shots a { display: block; padding: 4px; background: var(--slot); box-shadow: inset 3px 3px 0 var(--slot-lo), inset -3px -3px 0 #fff; }
+.shots img { display: block; width: 100%; height: auto; image-rendering: auto; }
+.shots figcaption { margin-top: 6px; font-size: 15px; line-height: 1.4; }
+@media (max-width: 640px) { .shots { grid-template-columns: 1fr; } }
+
 /* Code */
 pre {
 	margin: 10px 0 0;
@@ -589,6 +597,16 @@ details p { margin: 0 0 14px 38px !important; }
 				<li class="toast"><img src="../img/shield.png" alt=""><div><b>Zéro perte</b><span>Les téléchargements passent par un dossier temporaire : une coupure ne laisse jamais un monde à moitié écrit.</span></div></li>
 				<li class="toast"><img src="../img/lock.png" alt=""><div><b>Privé</b><span>Tes mondes vont dans un repo privé sur ton compte GitHub. Le mod le crée tout seul.</span></div></li>
 			</ul>
+		</section>
+
+		<section class="gui" id="captures" aria-labelledby="captures-titre">
+			<h2 id="captures-titre">En jeu</h2>
+			<div class="shots">
+				<figure><a href="../img/shots/fr/craftsync-screen.webp"><img src="../img/shots/fr/craftsync-screen.webp" width="1280" height="720" loading="lazy" alt="L'écran CraftSync avec les mondes de ce PC et ceux en ligne"></a><figcaption>Un seul écran pour tous tes mondes : sur ce PC et en ligne.</figcaption></figure>
+				<figure><a href="../img/shots/fr/world-list.webp"><img src="../img/shots/fr/world-list.webp" width="1280" height="720" loading="lazy" alt="La liste Solo avec un nuage à côté des mondes synchronisés"></a><figcaption>Un nuage à côté de chaque monde synchronisé.</figcaption></figure>
+				<figure><a href="../img/shots/fr/pause-menu.webp"><img src="../img/shots/fr/pause-menu.webp" width="1280" height="720" loading="lazy" alt="Le menu Échap avec le bouton Envoyer maintenant"></a><figcaption>« Envoyer maintenant » dans le menu Échap, avec l'heure du dernier envoi.</figcaption></figure>
+				<figure><a href="../img/shots/fr/uploading.webp"><img src="../img/shots/fr/uploading.webp" width="1280" height="720" loading="lazy" alt="Le menu Échap pendant un envoi, à 22 %"></a><figcaption>L'envoi se fait en arrière-plan : tu peux continuer à jouer.</figcaption></figure>
+			</div>
 		</section>
 
 		<section class="gui" id="installer" aria-labelledby="installer-titre">
