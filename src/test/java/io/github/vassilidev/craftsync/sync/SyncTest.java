@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -29,6 +31,7 @@ import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.eclipse.jgit.internal.JGitText;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
@@ -63,7 +66,7 @@ class SyncTest {
 	private final List<Sync> pcs = new ArrayList<>();
 
 	private Sync pc(String name) {
-		Sync sync = new Sync(tmp.resolve(name), remote, toasts::add, () -> HERE);
+		Sync sync = new Sync(tmp.resolve(name), tmp.resolve(name + "-data"), remote, toasts::add, () -> HERE);
 		pcs.add(sync);
 		return sync;
 	}
@@ -822,7 +825,7 @@ class SyncTest {
 		Path world = newWorld("a");
 		a.enable(world, "Monde");
 		// A map made from a zip of the world, opened in a game folder that never synced it.
-		Files.delete(tmp.resolve("a").resolve("known-worlds"));
+		Files.delete(tmp.resolve("a-data").resolve("known-worlds"));
 		write(world, "region/r.0.0.mca", "changed elsewhere");
 
 		assertEquals(Sync.Plan.CONFLICT, a.check(world).plan());
@@ -878,6 +881,112 @@ class SyncTest {
 		assertEquals(0, new ProcessBuilder("mkfifo", world.resolve("region/pipe").toString()).start().waitFor());
 		SyncException refused = assertThrows(SyncException.class, () -> WorldFolder.scan(world));
 		assertEquals("craftsync.error.special_file", refused.text.key());
+	}
+
+	@Test
+	void whatTheComputerKnowsOfItsWorldsLeavesTheCacheFolder() throws Exception {
+		write(tmp, "old/known-worlds", "worlds/monde-abc123\n");
+		write(tmp, "old/versions.json", "{\"/saves/Monde\":\"abc\"}");
+		Sync a = new Sync(tmp.resolve("old"), tmp.resolve("data"), remote, toasts::add, () -> HERE);
+		pcs.add(a);
+		assertFalse(Files.exists(tmp.resolve("old/known-worlds")));
+		assertFalse(Files.exists(tmp.resolve("old/versions.json")));
+		assertEquals(List.of("worlds/monde-abc123"), Files.readAllLines(tmp.resolve("data/known-worlds")));
+		assertTrue(read(tmp, "data/versions.json").contains("abc"));
+	}
+
+	@Test
+	void aDownloadedWorldRecordsItsVersionUnderItsOwnFolder() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path worldB = shared(a, b)[1];
+		WorldState older = WorldState.of(worldB);
+		older.commit = ObjectId.zeroId().name();
+		assertTrue(WorldState.putBack(worldB, older));
+	}
+
+	@Test
+	void aWorldStaysOpenElsewhereUntilThatGameClosesIt() throws Exception {
+		Sync a = pc("a");
+		assertTrue(a.openElsewhere(new WorldInfo("Monde", "Fixe", "another-pc", 0, true, 0, null)), "however long ago it last saved");
+		assertFalse(a.openElsewhere(new WorldInfo("Monde", "Fixe", "another-pc", 0, false, 0, null)));
+	}
+
+	@Test
+	void aVersionIsNotBroughtBackUnderAGameStillPlayingIt() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		Sync.Version first = a.versions(world).getFirst();
+		String open = Json.GSON.toJson(new WorldInfo("Monde", "Fixe", "another-pc", System.currentTimeMillis(), true, 0, null));
+		commitOnRemote(branch, Map.of("level.dat", "level", "region/r.0.0.mca", "region", WorldInfo.FILE, open));
+
+		SyncException refused = assertThrows(SyncException.class, () -> a.restore(world, first));
+		assertEquals("craftsync.error.restore_open", refused.text.key());
+	}
+
+	@Test
+	void theModsAWorldWasPlayedWithIncludeItsWorldgen() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		a.begin(world, new FakeGame());
+		drain(a);
+		WorldInfo info = WorldInfo.parse(remote.readFile(WorldState.of(world).branch, WorldInfo.FILE));
+		assertEquals(List.of("create", "terralith"), info.mods());
+		assertEquals(List.of("terralith"), info.missingMods(Set.of("create")));
+	}
+
+	@Test
+	void unsentChangesThatCanNoLongerGoUpAreToldAtStart() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		write(worlds[0], "region/r.0.0.mca", "played on a");
+		a.send(worlds[0]);
+		write(worlds[1], "region/r.0.0.mca", "played on b");
+
+		b.resumeUploads(worlds[1].getParent());
+		drain(b);
+		assertTrue(toasted("craftsync.toast.choose_later"));
+		assertEquals("played on b", read(worlds[1], "region/r.0.0.mca"));
+	}
+
+	@Test
+	void aTransferThatStopsGoingThroughEndsAsOfflineInsteadOfBlocking() throws Exception {
+		GitStore git = new GitStore(tmp.resolve("g"), remote);
+		long stalled = GitStore.stalledMs;
+		GitStore.stalledMs = 500;
+		try (ServerSocket server = new ServerSocket(0)) {
+			// The server takes the connection and never reads: writes block once the buffers are full, as when the network drops.
+			Exception e = assertThrows(Exception.class, () -> git.watched(() -> {
+				try (Socket socket = new Socket("localhost", server.getLocalPort())) {
+					git.progress.beginTask(JGitText.get().writingObjects, 1);
+					while (true) {
+						socket.getOutputStream().write(new byte[1 << 16]);
+					}
+				}
+			}));
+			assertTrue(SyncException.isOffline(e), e.toString());
+		} finally {
+			GitStore.stalledMs = stalled;
+		}
+	}
+
+	@Test
+	void cancellingATransferStopsItAtOnce() throws Exception {
+		GitStore git = new GitStore(tmp.resolve("g"), remote);
+		Activity.cancelWith(() -> true);
+		try {
+			SyncException e = assertThrows(SyncException.class, () -> git.watched(() -> {
+				Thread.sleep(60_000);
+				return null;
+			}));
+			assertEquals("craftsync.cancelled", e.text.key());
+		} finally {
+			Activity.cancelWith(null);
+		}
 	}
 
 	private static void copyAll(Path from, Path to) throws IOException {
@@ -954,6 +1063,11 @@ class SyncTest {
 		@Override
 		public void requestSave() {
 			saves.incrementAndGet();
+		}
+
+		@Override
+		public Set<String> worldgenMods() {
+			return Set.of("terralith");
 		}
 	}
 }

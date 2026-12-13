@@ -1,6 +1,7 @@
 package io.github.vassilidev.craftsync.sync;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
@@ -21,8 +22,11 @@ public record WorldInfo(String name, String host, String pc, long time, boolean 
 		}
 	}
 
-	/** Content mods of that game missing from this one: opening the world here would erase what they added. */
-	public List<String> missingMods(List<String> here) {
+	/**
+	 * Mods of that game missing from this one. It can't tell which ones the world really uses: without them, what they added
+	 * disappears, if anything.
+	 */
+	public List<String> missingMods(Collection<String> here) {
 		return mods == null ? List.of() : mods.stream().filter(mod -> !here.contains(mod)).toList();
 	}
 }

@@ -14,11 +14,12 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 import org.jspecify.annotations.Nullable;
 
-final class ProgressScreen extends Screen {
+class ProgressScreen extends Screen {
 	private static final int SLOW_TICKS = 15 * 20;
 
 	private final @Nullable Runnable playLocal;
 	private final @Nullable Runnable back;
+	private final Component backLabel;
 	private @Nullable Button playLocalButton;
 	private int ticks;
 
@@ -28,9 +29,14 @@ final class ProgressScreen extends Screen {
 
 	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all; {@code back} cancels at any time. */
 	ProgressScreen(Component title, @Nullable Runnable playLocal, @Nullable Runnable back) {
+		this(title, playLocal, back, CommonComponents.GUI_CANCEL);
+	}
+
+	ProgressScreen(Component title, @Nullable Runnable playLocal, @Nullable Runnable back, Component backLabel) {
 		super(title);
 		this.playLocal = playLocal;
 		this.back = back;
+		this.backLabel = backLabel;
 	}
 
 	@Override
@@ -44,7 +50,7 @@ final class ProgressScreen extends Screen {
 		}
 		Runnable leave = back;
 		if (leave != null) {
-			addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> leave.run())
+			addRenderableWidget(Button.builder(backLabel, b -> leave.run())
 				.bounds(width / 2 - 80, height / 2 + 58, 160, 20)
 				.build());
 		}

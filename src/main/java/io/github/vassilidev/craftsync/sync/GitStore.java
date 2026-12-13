@@ -4,6 +4,7 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -16,6 +17,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.eclipse.jgit.api.Git;
@@ -56,10 +62,13 @@ import org.jspecify.annotations.Nullable;
 final class GitStore {
 	// Seconds without any network progress before giving up; without it a stalled connection hangs forever.
 	private static final int TIMEOUT_S = 60;
+	// While JGit sends, it checks for a cancel every 128 KiB: that long without one, the connection is gone.
+	static long stalledMs = 30_000;
 	private static final long GC_EVERY_MS = 24 * 60 * 60 * 1000;
 	private static final Pattern ACCOUNT = Pattern.compile("github\\.com/[^/\\s]+/");
 
 	private final Path home;
+	final Progress progress = new Progress();
 	private final Storage storage;
 	private @Nullable Repository repo;
 	private @Nullable FileLock owner;
@@ -166,7 +175,7 @@ final class GitStore {
 					.setRemote(url)
 					.setCredentialsProvider(credentials)
 					.setTimeout(TIMEOUT_S)
-					.setProgressMonitor(new Progress())
+					.setProgressMonitor(progress)
 					.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_REMOTES + "origin/" + branch))
 					.setDepth(1)
 					.call());
@@ -199,7 +208,7 @@ final class GitStore {
 				.setRemote(url)
 				.setCredentialsProvider(credentials)
 				.setTimeout(TIMEOUT_S)
-				.setProgressMonitor(new Progress())
+				.setProgressMonitor(progress)
 				.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_HEADS + branch))
 				.setRefLeaseSpecs(new RefLeaseSpec(Constants.R_HEADS + branch, (expected == null ? ObjectId.zeroId() : expected).name()))
 				.call());
@@ -386,8 +395,9 @@ final class GitStore {
 	/** Runs a call against the repository online; a rejected token becomes an expired session instead of a cryptic transport error. */
 	private <T> T remote(GitCall<T> call) throws Exception {
 		CredentialsProvider credentials = storage.credentials();
+		String url = storage.url();
 		try {
-			return call.call(storage.url(), credentials);
+			return watched(() -> call.call(url, credentials));
 		} catch (TransportException e) {
 			for (Throwable t = e; t != null; t = t.getCause()) {
 				if (t instanceof NoRemoteRepositoryException) {
@@ -407,6 +417,45 @@ final class GitStore {
 	}
 
 	/**
+	 * JGit has no timeout while it sends over HTTP: a connection lost in the middle of a push blocked the sync thread for
+	 * good, and every task behind it. On a virtual thread an interrupt closes the socket, so a transfer that stalls or that
+	 * the player cancels ends at once.
+	 */
+	<T> T watched(Callable<T> call) throws Exception {
+		progress.sending = false;
+		FutureTask<T> task = new FutureTask<>(call);
+		Thread transfer = Thread.ofVirtual().name("CraftSync transfer").start(task);
+		Exception stopped = null;
+		try {
+			while (stopped == null) {
+				try {
+					return task.get(1, TimeUnit.SECONDS);
+				} catch (TimeoutException e) {
+					if (Activity.cancelled()) {
+						stopped = new SyncException(new Message("craftsync.cancelled"), SyncException.Next.BACK);
+					} else if (progress.stalled()) {
+						stopped = new SocketTimeoutException("Nothing went through for " + stalledMs / 1000 + " s: connection lost");
+					}
+				}
+			}
+			LOG.warn("Stopping a transfer: {}", stopped.getMessage());
+			transfer.interrupt();
+			try {
+				// Closing the socket ends it right away; one stuck elsewhere is left behind rather than blocking the sync thread.
+				task.get(10, TimeUnit.SECONDS);
+			} catch (ExecutionException | TimeoutException e) {
+				stopped.addSuppressed(e);
+			}
+			throw stopped;
+		} catch (ExecutionException e) {
+			throw e.getCause() instanceof Exception cause ? cause : e;
+		} catch (InterruptedException e) {
+			transfer.interrupt();
+			throw e;
+		}
+	}
+
+	/**
 	 * Git errors name the repository's address, so the GitHub account, and end up in the game log that players post when
 	 * asking for help. The error keeps its cause from the first one that doesn't name it: whether it was the network.
 	 */
@@ -420,13 +469,15 @@ final class GitStore {
 		return hidden;
 	}
 
-	/** Feeds JGit's transfer progress into the progress bar of the CraftSync screens. */
-	private static final class Progress implements ProgressMonitor {
+	/** Feeds JGit's transfer progress into the progress bar of the CraftSync screens, and tells when sending stalls. */
+	static final class Progress implements ProgressMonitor {
 		private int total;
 		private int done;
 		private boolean tracked;
 		private @Nullable String task;
 		private long started;
+		volatile boolean sending;
+		private volatile long beat;
 
 		@Override
 		public void start(int totalTasks) {}
@@ -437,6 +488,8 @@ final class GitStore {
 			tracked = totalWork > 0 && (title.equals(JGitText.get().writingObjects) || title.equals(JGitText.get().receivingObjects));
 			task = title;
 			started = System.currentTimeMillis();
+			beat = started;
+			sending = title.equals(JGitText.get().writingObjects);
 			LOG.info("Git: {} ({})", title, totalWork);
 			total = totalWork;
 			done = 0;
@@ -445,6 +498,7 @@ final class GitStore {
 
 		@Override
 		public void update(int completed) {
+			beat = System.currentTimeMillis();
 			done += completed;
 			if (tracked) {
 				Activity.progress(Math.min(1f, (float) done / total));
@@ -453,12 +507,18 @@ final class GitStore {
 
 		@Override
 		public void endTask() {
+			sending = false;
 			LOG.info("Git: {} done in {} ms", task, System.currentTimeMillis() - started);
 		}
 
 		@Override
 		public boolean isCancelled() {
+			beat = System.currentTimeMillis();
 			return Activity.cancelled();
+		}
+
+		boolean stalled() {
+			return sending && System.currentTimeMillis() - beat > stalledMs;
 		}
 
 		@Override

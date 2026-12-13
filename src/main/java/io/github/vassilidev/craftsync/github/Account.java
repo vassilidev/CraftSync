@@ -468,6 +468,11 @@ public final class Account {
 	private static @Nullable Message tooBroad(String token, String login) throws IOException {
 		for (JsonElement element : api(token, "GET", "/user/installations", null).getAsJsonArray("installations")) {
 			JsonObject installation = element.getAsJsonObject();
+			String owner = installation.getAsJsonObject("account").get("login").getAsString();
+			if (!owner.equalsIgnoreCase(login)) {
+				// Installed on an organization too: its repositories are reachable, whatever the selection there.
+				return new Message("craftsync.login.other_install", owner);
+			}
 			for (String permission : installation.getAsJsonObject("permissions").keySet()) {
 				if (!permission.equals("contents") && !permission.equals("metadata")) {
 					return new Message("craftsync.login.extra_permissions", REPO_NAME);
@@ -618,7 +623,7 @@ public final class Account {
 	}
 
 	/** A Flatpak launcher can only write under XDG_DATA_HOME, which it sets. Empty or relative, the spec says to ignore it: it would point into the game folder. */
-	static Path dataDir() {
+	public static Path dataDir() {
 		String xdg = System.getenv("XDG_DATA_HOME");
 		try {
 			if (xdg != null && !xdg.isEmpty() && Path.of(xdg).isAbsolute()) {

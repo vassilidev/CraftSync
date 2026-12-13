@@ -23,12 +23,14 @@ import org.jspecify.annotations.Nullable;
  * is a single commit on top of the version it started from. Without a game, it only carries one upload of a closed world.
  */
 final class Session {
-	private static final long MIN_SNAPSHOT_GAP_MS = 60 * 1000;
+	// Each snapshot replaces the previous one online, but GitHub keeps the region files it sent until its own cleanup. What
+	// isn't up when the game stops goes up when it closes, or at the next start after a crash.
+	private static final long MIN_SNAPSHOT_GAP_MS = 15 * 60 * 1000;
 
 	private final Sync sync;
 	final Path world;
 	final WorldState state;
-	private final @Nullable Game game;
+	final @Nullable Game game;
 	@Nullable RevCommit base;
 	@Nullable ObjectId last;
 	Map<String, FileMeta> manifest;
@@ -109,7 +111,7 @@ final class Session {
 			boolean recorded = sameContent(state.files, names(files));
 			ObjectId commit;
 			try (ObjectInserter ins = git.inserter()) {
-				files.put(WorldInfo.FILE, sync.insertInfo(ins, state.name, true));
+				files.put(WorldInfo.FILE, sync.insertInfo(ins, state.name, true, game));
 				commit = GitStore.insertCommit(ins, GitStore.writeTree(ins, files), base, "▶ " + sync.machine.host());
 				ins.flush();
 			}

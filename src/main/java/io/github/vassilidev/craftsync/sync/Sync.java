@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,7 +50,7 @@ public final class Sync {
 	private static final int KEEP = 10;
 	private static final int PRUNE_AT = KEEP + 5;
 	private static final String RESTORED = "↺";
-	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
+	private static final String MOVED = "craftsync.error.moved";
 	// GitHub refuses a file over 100 MiB and a push over 2 GB: a bigger upload goes in parts of at most maxPush.
 	private static final long MAX_FILE = 100L << 20;
 	static long maxPush = 1_000_000_000L;
@@ -89,9 +90,13 @@ public final class Sync {
 	private volatile @Nullable Session session;
 	private volatile boolean closing;
 	private volatile boolean finishing;
+	private volatile boolean resuming;
 
-	/** {@code home} holds the local cache; {@code notify} shows a message to the player from any thread. */
-	public Sync(Path home, Storage storage, Consumer<Message> notify, Supplier<Here> here) {
+	/**
+	 * {@code home} holds the local cache, {@code data} what the computer knows of its worlds (see {@link WorldState#keepIn});
+	 * {@code notify} shows a message to the player from any thread.
+	 */
+	public Sync(Path home, Path data, Storage storage, Consumer<Message> notify, Supplier<Here> here) {
 		this.home = home;
 		this.storage = storage;
 		this.notify = notify;
@@ -99,7 +104,7 @@ public final class Sync {
 		this.git = new GitStore(home, storage);
 		this.machine = new Machine(home);
 		WorldState.account = storage::accountId;
-		WorldState.known = home.resolve("known-worlds");
+		WorldState.keepIn(data, home);
 	}
 
 	/** Runs a task on the sync thread, after every task queued before it. */
@@ -112,13 +117,20 @@ public final class Sync {
 		return finishing;
 	}
 
+	/** An upload no screen waits for is running: the last one of a session, or one resumed at startup. */
+	public boolean uploading() {
+		return finishing || resuming;
+	}
+
 	public String host() {
 		return machine.host();
 	}
 
 	/** The game is still open on another computer, according to the last version it uploaded. */
 	public boolean openElsewhere(WorldInfo info) {
-		return info.open() && !info.pc().equals(machine.id()) && System.currentTimeMillis() - info.time() < OPEN_ELSEWHERE_MS;
+		// No time limit: a paused game saves nothing, and two computers' clocks needn't agree. After a crash the flag stays
+		// until the world is played again, which only costs a click on "Play anyway".
+		return info.open() && !info.pc().equals(machine.id());
 	}
 
 	/** True when the remote holds something this computer never had: uploading over it would erase another computer's game. */
@@ -257,9 +269,10 @@ public final class Sync {
 				.sorted(Comparator.comparing(path -> path.equals("level.dat") || path.equals("level.dat_old")))
 				.toList();
 			WorldFolder.swapIn(world, ready, levelLast, List.of());
-			if (state != null) {
-				state.save(world);
-			}
+		}
+		if (state != null) {
+			// Again in its place: what this folder holds is recorded under its own path (see WorldState.putBack).
+			state.save(world);
 		}
 		WorldFolder.deleteTree(tmp);
 	}
@@ -284,7 +297,7 @@ public final class Sync {
 		s.last = head;
 		s.manifest = Map.of();
 		if (!uploadFolder(s)) {
-			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
+			throw new SyncException(new Message(MOVED), SyncException.Next.BACK);
 		}
 	}
 
@@ -365,7 +378,7 @@ public final class Sync {
 		}
 		RevCommit base = head == null ? null : git.fetch(state.branch, head);
 		if (base != null && (foreign && changed || movedElsewhere(state, head, names(git.readTree(base))))) {
-			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
+			throw new SyncException(new Message(MOVED), SyncException.Next.BACK);
 		}
 		uploadClosedWorld(world, state, base);
 		return true;
@@ -387,24 +400,41 @@ public final class Sync {
 				LOG.warn("Could not list the worlds to finish uploading", e);
 				return;
 			}
-			for (Path world : worlds) {
-				WorldState state = WorldState.of(world);
-				try {
-					if (state == null || !state.uploaded() || state.pending == null && !hasLocalChanges(world)) {
-						continue;
-					}
-					LOG.info("{} has changes that didn't go up before the game closed: sending them", state.name);
-					if (send(world)) {
-						notify.accept(new Message("craftsync.toast.sent", state.name));
-					}
-				} catch (Exception e) {
-					LOG.warn("Unsent changes of {} left for its next opening", state.name, e);
-					if (SyncException.isOffline(e)) {
+			resuming = true;
+			try {
+				for (Path world : worlds) {
+					if (!resumeUpload(world)) {
 						return;
 					}
 				}
+			} finally {
+				resuming = false;
 			}
 		});
+	}
+
+	/** False once offline: the other worlds wait for the next start too. */
+	private boolean resumeUpload(Path world) {
+		WorldState state = WorldState.of(world);
+		try {
+			if (state == null || !state.uploaded() || state.pending == null && !hasLocalChanges(world)) {
+				return true;
+			}
+			LOG.info("{} has changes that didn't go up before the game closed: sending them", state.name);
+			if (send(world)) {
+				notify.accept(new Message("craftsync.toast.sent", state.name));
+			}
+		} catch (Exception e) {
+			LOG.warn("Unsent changes of {} left for its next opening", state.name, e);
+			if (SyncException.isOffline(e)) {
+				return false;
+			}
+			SyncException known = SyncException.find(e);
+			if (known != null) {
+				notify.accept(known.text.key().equals(MOVED) ? new Message("craftsync.toast.choose_later", state.name) : known.text);
+			}
+		}
+		return true;
 	}
 
 	/** The versions of a world online, newest first: one per play session, and the versions brought back. */
@@ -423,9 +453,14 @@ public final class Sync {
 	 * computer's changes that aren't online yet go up first, so nothing is lost.
 	 */
 	public void restore(Path world, Version version) throws Exception {
-		Plan plan = check(world).plan();
+		Check check = check(world);
+		Plan plan = check.plan();
 		if (plan == Plan.CONFLICT || plan == Plan.OLDER) {
 			throw new SyncException(new Message("craftsync.error.restore_first"), SyncException.Next.BACK);
+		}
+		if (check.info() != null && openElsewhere(check.info())) {
+			// That game would go on from the version replaced, and its next save would split the world in two.
+			throw new SyncException(new Message("craftsync.error.restore_open", check.info().host()), SyncException.Next.BACK);
 		}
 		if (plan == Plan.PLAY && hasLocalChanges(world)) {
 			send(world);
@@ -443,7 +478,7 @@ public final class Sync {
 		String restored = storage.restore(state.branch, version.id(), head.name(),
 			Json.GSON.toJson(info).getBytes(StandardCharsets.UTF_8), RESTORED + " " + machine.host());
 		if (restored == null) {
-			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
+			throw new SyncException(new Message(MOVED), SyncException.Next.BACK);
 		}
 		LOG.info("{} brought back to the version of {}", state.name, version.time());
 		download(world, state, git.fetch(state.branch, ObjectId.fromString(restored)));
@@ -457,7 +492,8 @@ public final class Sync {
 
 	/** Every world online, most recently played first. */
 	public List<RemoteWorld> remoteWorlds() throws Exception {
-		// One request per world, all at once; one that fails only leaves that world out, unless they all fail.
+		// One request per world, a few at a time (GitHub limits concurrent requests); one that fails only leaves that world out,
+		// unless they all fail.
 		List<Callable<Object>> tasks = git.remoteBranches().stream().<Callable<Object>>map(branch -> () -> {
 			try {
 				byte[] json = storage.readFile(branch, WorldInfo.FILE);
@@ -469,7 +505,7 @@ public final class Sync {
 		}).toList();
 		List<Object> reads = new ArrayList<>();
 		// Virtual threads: a slow GitHub doesn't hold the thread pool the game and the other mods share.
-		try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+		try (ExecutorService pool = Executors.newFixedThreadPool(8, Thread.ofVirtual().factory())) {
 			for (Future<Object> read : pool.invokeAll(tasks)) {
 				reads.add(read.get());
 			}
@@ -669,9 +705,13 @@ public final class Sync {
 		return false;
 	}
 
-	ObjectId insertInfo(ObjectInserter ins, String name, boolean open) throws IOException {
-		Here game = here.get();
-		WorldInfo info = new WorldInfo(name, machine.host(), machine.id(), System.currentTimeMillis(), open, game.dataVersion(), game.mods());
+	ObjectId insertInfo(ObjectInserter ins, String name, boolean open, @Nullable Game game) throws IOException {
+		Here built = here.get();
+		Set<String> mods = new TreeSet<>(built.mods());
+		if (game != null) {
+			mods.addAll(game.worldgenMods());
+		}
+		WorldInfo info = new WorldInfo(name, machine.host(), machine.id(), System.currentTimeMillis(), open, built.dataVersion(), List.copyOf(mods));
 		return ins.insert(Constants.OBJ_BLOB, Json.GSON.toJson(info).getBytes(StandardCharsets.UTF_8));
 	}
 
@@ -742,7 +782,7 @@ public final class Sync {
 					manifest.put(path, meta);
 					tree.put(path, ObjectId.fromString(meta.sha()));
 				}
-				tree.put(WorldInfo.FILE, insertInfo(ins, s.state.name, open));
+				tree.put(WorldInfo.FILE, insertInfo(ins, s.state.name, open, s.game));
 				commit = GitStore.insertCommit(ins, GitStore.writeTree(ins, tree), s.base, (open ? "💾 " : "✔ ") + machine.host());
 				parts = parts(ins, fresh);
 				ins.flush();

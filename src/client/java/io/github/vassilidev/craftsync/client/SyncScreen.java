@@ -44,6 +44,7 @@ import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import net.minecraft.world.level.storage.LevelSummary;
 import org.jspecify.annotations.Nullable;
@@ -68,6 +69,7 @@ final class SyncScreen extends Screen {
 	private boolean loadingRemote;
 	private @Nullable EditBox clientIdField;
 	private int ticks;
+	private int nameWidth = NAME_WIDTH;
 
 	SyncScreen(Screen parent) {
 		super(Component.translatable("craftsync.title"));
@@ -78,6 +80,8 @@ final class SyncScreen extends Screen {
 	protected void init() {
 		// A new layout on every rebuild: a reused one keeps the old widgets, invisible but still catching clicks.
 		layout = new HeaderAndFooterLayout(this, 48, 33);
+		// Icon, gaps, the widest buttons and the scroll bar: on a narrow screen a long name is cut, never the buttons.
+		nameWidth = Math.clamp(width - 262, 60, NAME_WIDTH);
 		LinearLayout header = layout.addToHeader(LinearLayout.vertical().spacing(4));
 		header.defaultCellSetting().alignHorizontallyCenter();
 		LinearLayout titleRow = header.addChild(LinearLayout.horizontal().spacing(6));
@@ -157,11 +161,13 @@ final class SyncScreen extends Screen {
 		}
 		GridLayout grid = new GridLayout().columnSpacing(8).rowSpacing(6);
 		grid.defaultCellSetting().alignVerticallyMiddle();
-		GridLayout.RowHelper rows = grid.createRowHelper(3);
+		// Two columns only: Minecraft's grid gives a cell spanning several columns an equal share of each, so a long line
+		// spanning a narrow icon column would widen it and push the buttons off the screen.
+		GridLayout.RowHelper rows = grid.createRowHelper(2);
 
 		section(rows, "craftsync.section.local", 0);
 		if (worlds.isEmpty()) {
-			rows.addChild(paragraph(Component.translatable("craftsync.no_worlds").withStyle(ChatFormatting.GRAY), false), 3);
+			rows.addChild(note(Component.translatable("craftsync.no_worlds").withStyle(ChatFormatting.GRAY)), 2);
 		}
 		Set<String> here = new HashSet<>();
 		for (LevelSummary world : worlds) {
@@ -170,16 +176,16 @@ final class SyncScreen extends Screen {
 
 		section(rows, "craftsync.section.online", 10);
 		if (remoteError != null) {
-			rows.addChild(paragraph(SyncFlows.describe(remoteError), false), 3);
+			rows.addChild(note(SyncFlows.describe(remoteError)), 2);
 			rows.addChild(Button.builder(Component.translatable("craftsync.retry"), b -> {
 				remoteError = null;
 				rebuildWidgets();
-			}).width(100).build(), 3);
+			}).width(100).build(), 2);
 		} else if (remote == null) {
-			rows.addChild(new StringWidget(Component.translatable("craftsync.online.loading").withStyle(ChatFormatting.GRAY), font), 3);
+			rows.addChild(note(Component.translatable("craftsync.online.loading").withStyle(ChatFormatting.GRAY)), 2);
 			loadRemote();
 		} else if (remote.isEmpty()) {
-			rows.addChild(paragraph(Component.translatable("craftsync.online.empty").withStyle(ChatFormatting.GRAY), false), 3);
+			rows.addChild(note(Component.translatable("craftsync.online.empty").withStyle(ChatFormatting.GRAY)), 2);
 		} else {
 			for (Sync.RemoteWorld world : remote) {
 				remoteRow(rows, world, here.contains(world.branch()));
@@ -189,7 +195,7 @@ final class SyncScreen extends Screen {
 	}
 
 	private void section(GridLayout.RowHelper rows, String key, int gap) {
-		rows.addChild(new StringWidget(Component.translatable(key).withStyle(ChatFormatting.YELLOW), font), 3, rows.newCellSettings().paddingTop(gap));
+		rows.addChild(new StringWidget(Component.translatable(key).withStyle(ChatFormatting.YELLOW), font), 2, rows.newCellSettings().paddingTop(gap));
 	}
 
 	private void localRow(GridLayout.RowHelper rows, LevelSummary world, Set<String> here) {
@@ -201,8 +207,7 @@ final class SyncScreen extends Screen {
 			here.add(read.branch());
 		}
 
-		rows.addChild(ImageWidget.sprite(16, 16, state != null ? CraftSyncClient.CLOUD : CraftSyncClient.CLOUD_OFF));
-		rows.addChild(nameAndStatus(name, SyncFlows.status(state)));
+		rows.addChild(world(state != null ? CraftSyncClient.CLOUD : CraftSyncClient.CLOUD_OFF, name, SyncFlows.status(state)));
 
 		LinearLayout buttons = LinearLayout.horizontal().spacing(4);
 		if (state == null) {
@@ -234,8 +239,7 @@ final class SyncScreen extends Screen {
 
 	private void remoteRow(GridLayout.RowHelper rows, Sync.RemoteWorld world, boolean here) {
 		WorldInfo info = world.info();
-		rows.addChild(ImageWidget.sprite(16, 16, CraftSyncClient.CLOUD));
-		rows.addChild(nameAndStatus(info.name(), here
+		rows.addChild(world(CraftSyncClient.CLOUD, info.name(), here
 			? Component.translatable("craftsync.status.here")
 			: Component.translatable("craftsync.status.remote", info.host(), SyncFlows.date(info.time()))));
 		rows.addChild(here
@@ -243,11 +247,19 @@ final class SyncScreen extends Screen {
 			: button("craftsync.get", 100, b -> SyncFlows.download(this, world, this::refresh)));
 	}
 
-	private LinearLayout nameAndStatus(String name, Component status) {
-		LinearLayout text = LinearLayout.vertical().spacing(2);
-		text.addChild(new StringWidget(Component.literal(name), font).setMaxWidth(NAME_WIDTH));
-		text.addChild(new StringWidget(status.copy().withStyle(ChatFormatting.GRAY), font).setMaxWidth(NAME_WIDTH));
-		return text;
+	private LinearLayout world(Identifier icon, String name, Component status) {
+		LinearLayout row = LinearLayout.horizontal().spacing(8);
+		row.defaultCellSetting().alignVerticallyMiddle();
+		row.addChild(ImageWidget.sprite(16, 16, icon));
+		LinearLayout text = row.addChild(LinearLayout.vertical().spacing(2));
+		text.addChild(new StringWidget(Component.literal(name), font).setMaxWidth(nameWidth));
+		text.addChild(new StringWidget(status.copy().withStyle(ChatFormatting.GRAY), font).setMaxWidth(nameWidth));
+		return row;
+	}
+
+	/** No wider than the world column, which it would otherwise widen (see worldList). */
+	private MultiLineTextWidget note(Component text) {
+		return new MultiLineTextWidget(text, font).setMaxWidth(Math.min(TEXT_WIDTH, 2 * (24 + nameWidth)));
 	}
 
 	private Button button(String key, int width, Button.OnPress onPress) {

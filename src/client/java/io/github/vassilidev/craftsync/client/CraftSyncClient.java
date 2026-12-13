@@ -7,10 +7,12 @@ import io.github.vassilidev.craftsync.sync.Game;
 import io.github.vassilidev.craftsync.sync.Message;
 import io.github.vassilidev.craftsync.sync.Sync;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -20,10 +22,12 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -37,7 +41,14 @@ public class CraftSyncClient implements ClientModInitializer {
 	static final Identifier HISTORY = id("history");
 
 	static final Supplier<Sync.Here> HERE = Suppliers.memoize(CraftSyncClient::here);
-	static final Sync SYNC = new Sync(FabricLoader.getInstance().getGameDir().resolve("craftsync"), Account.STORAGE, CraftSyncClient::toast, HERE);
+	// What a world from another computer may need here: content namespaces and mod ids (a worldgen mod's biomes use its id).
+	static final Supplier<Set<String>> INSTALLED = Suppliers.memoize(() -> {
+		Set<String> installed = new HashSet<>(HERE.get().mods());
+		FabricLoader.getInstance().getAllMods().forEach(mod -> installed.add(mod.getMetadata().getId()));
+		return Set.copyOf(installed);
+	});
+	static final Sync SYNC = new Sync(FabricLoader.getInstance().getGameDir().resolve("craftsync"), Account.dataDir(), Account.STORAGE,
+		CraftSyncClient::toast, HERE);
 
 	@Override
 	public void onInitializeClient() {
@@ -57,6 +68,8 @@ public class CraftSyncClient implements ClientModInitializer {
 		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
 			if (screen instanceof SelectWorldScreen) {
 				MenuButtons.addToWorldList(client, screen, width);
+			} else if (screen instanceof TitleScreen) {
+				QuitButton.wrap(client, screen);
 			} else if (screen instanceof CreateWorldScreen) {
 				MenuButtons.addToCreateWorld(client, screen, width, height);
 			} else if (screen instanceof PauseScreen pause && pause.showsPauseMenu() && client.getSingleplayerServer() != null) {
@@ -82,11 +95,24 @@ public class CraftSyncClient implements ClientModInitializer {
 		return new Sync.Here(SharedConstants.getCurrentVersion().dataVersion().version(), List.copyOf(mods));
 	}
 
+	/** Namespaces of the world's biomes, structures and dimensions, read from the server: datapack mods add them there. */
+	private static Set<String> worldgenMods(MinecraftServer server) {
+		Set<String> mods = new TreeSet<>();
+		Stream.of(server.registryAccess().lookupOrThrow(Registries.BIOME).listElementIds(),
+				server.registryAccess().lookupOrThrow(Registries.STRUCTURE).listElementIds(),
+				server.levelKeys().stream())
+			.flatMap(keys -> keys.map(key -> key.identifier().getNamespace()))
+			.filter(namespace -> !namespace.equals(Identifier.DEFAULT_NAMESPACE))
+			.forEach(mods::add);
+		return Set.copyOf(mods);
+	}
+
 	static Path worldPath(MinecraftServer server) {
 		return server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
 	}
 
 	static Game game(MinecraftServer server) {
+		Supplier<Set<String>> worldgen = Suppliers.memoize(() -> worldgenMods(server));
 		return new Game() {
 			@Override
 			public boolean running() {
@@ -106,6 +132,11 @@ public class CraftSyncClient implements ClientModInitializer {
 			@Override
 			public void requestSave() {
 				server.execute(() -> server.saveEverything(false, true, true));
+			}
+
+			@Override
+			public Set<String> worldgenMods() {
+				return worldgen.get();
 			}
 		};
 	}

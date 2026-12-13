@@ -18,6 +18,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.PopupScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -139,48 +140,55 @@ final class SyncFlows {
 		Minecraft mc = Minecraft.getInstance();
 		WorldState state = WorldState.of(world);
 		WorldInfo info = check.info();
-		String host = info != null ? info.host() : "?";
-		Sync.Plan plan = check.plan();
 
-		Runnable proceed = switch (plan) {
-			case PLAY -> open;
-			case DOWNLOAD -> () -> runTask(parent, Component.translatable("craftsync.activity.download", state.name()),
-				() -> SYNC.download(world, check.head()), open, playLocal);
+		Runnable proceed = switch (check.plan()) {
+			case PLAY -> () -> checkGame(parent, state.name(), info, false, playLocal, open);
+			case DOWNLOAD -> () -> checkGame(parent, state.name(), info, true, playLocal, () -> runTask(parent,
+				Component.translatable("craftsync.activity.download", state.name()), () -> SYNC.download(world, check.head()), open, playLocal));
 			case CONFLICT, OLDER -> () -> choose(parent, world, check, open, playLocal);
 		};
 
 		// Only when opening to play: playing in parallel is what splits a world in two.
-		Runnable elsewhere = playLocal == null || info == null || !SYNC.openElsewhere(info) ? proceed
-			: () -> mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name(), host))
-				.addMessage(Component.translatable("craftsync.open_elsewhere.message"))
+		if (playLocal != null && info != null && SYNC.openElsewhere(info)) {
+			mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name(), info.host()))
+				.setWidth(340)
+				.addMessage(Component.translatable("craftsync.open_elsewhere.message", date(info.time())))
 				.addButton(Component.translatable("craftsync.open_elsewhere.play"), p -> proceed.run())
 				.addButton(CommonComponents.GUI_CANCEL, p -> mc.gui.setScreen(parent))
 				.build());
+		} else {
+			proceed.run();
+		}
+	}
 
-		// The version that will be played needs mods this game doesn't have: the game would drop what they added.
-		Sync.Here here = CraftSyncClient.HERE.get();
-		List<String> missing = playLocal == null || info == null || plan == Sync.Plan.CONFLICT || plan == Sync.Plan.OLDER
-			? List.of() : info.missingMods(here.mods());
-		Runnable mods = missing.isEmpty() ? elsewhere
-			: () -> mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.missing_mods.title", state.name()))
+	/**
+	 * Before a version saved on another computer is downloaded or played here: a newer Minecraft's could break in this one,
+	 * and without the mods it was played with, what they added disappears. Runs {@code then} once nothing stands in the way
+	 * or the player chose to go on. Mods are only checked when opening: a download alone changes nothing in the game.
+	 */
+	private static void checkGame(Screen parent, String name, @Nullable WorldInfo info, boolean download, @Nullable Runnable playLocal, Runnable then) {
+		Minecraft mc = Minecraft.getInstance();
+		if (info != null && download && info.dataVersion() > CraftSyncClient.HERE.get().dataVersion()) {
+			PopupScreen.Builder popup = new PopupScreen.Builder(parent, Component.translatable("craftsync.newer_game.title", name))
 				.setWidth(360)
-				.addMessage(Component.translatable("craftsync.missing_mods.message", host, String.join(", ", missing)))
-				.addButton(Component.translatable("craftsync.missing_mods.open"), p -> elsewhere.run())
-				.addButton(CommonComponents.GUI_BACK, p -> mc.gui.setScreen(parent))
-				.build());
-
-		if (plan == Sync.Plan.DOWNLOAD && info != null && info.dataVersion() > here.dataVersion()) {
-			// Saved by a newer Minecraft: an older one could break it. It stays online for when this one is updated.
-			PopupScreen.Builder popup = new PopupScreen.Builder(parent, Component.translatable("craftsync.newer_game.title", state.name()))
-				.setWidth(360)
-				.addMessage(Component.translatable("craftsync.newer_game.message", host));
+				.addMessage(Component.translatable("craftsync.newer_game.message", info.host()));
 			if (playLocal != null) {
 				popup.addButton(Component.translatable("craftsync.play_local"), p -> playLocal.run());
 			}
 			mc.gui.setScreen(popup.addButton(CommonComponents.GUI_BACK, p -> mc.gui.setScreen(parent)).build());
-		} else {
-			mods.run();
+			return;
 		}
+		List<String> missing = info == null || playLocal == null ? List.of() : info.missingMods(CraftSyncClient.INSTALLED.get());
+		if (missing.isEmpty()) {
+			then.run();
+			return;
+		}
+		mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.missing_mods.title", name))
+			.setWidth(360)
+			.addMessage(Component.translatable("craftsync.missing_mods.message", info.host(), String.join(", ", missing)))
+			.addButton(Component.translatable("craftsync.missing_mods.open"), p -> then.run())
+			.addButton(CommonComponents.GUI_BACK, p -> mc.gui.setScreen(parent))
+			.build());
 	}
 
 	/**
@@ -196,6 +204,13 @@ final class SyncFlows {
 		boolean older = check.plan() == Sync.Plan.OLDER;
 		// Made once, even on retry.
 		AtomicBoolean copied = new AtomicBoolean();
+		Runnable latest = () -> runTask(parent, Component.translatable("craftsync.activity.download", state.name()), () -> {
+			if (!copied.get()) {
+				copyWorld(levelId, copyName(state.name(), SYNC.host()));
+				copied.set(true);
+			}
+			SYNC.download(world, check.head());
+		}, open, playLocal);
 		Minecraft.getInstance().gui.setScreen(new PopupScreen.Builder(parent, Component.translatable(older ? "craftsync.older.title" : "craftsync.conflict.title", state.name()))
 			.setWidth(420)
 			.addMessage(Component.translatable(older ? "craftsync.older.message" : "craftsync.conflict.message", host, when))
@@ -207,14 +222,8 @@ final class SyncFlows {
 					}
 					SYNC.uploadClosedWorld(world, check.head());
 				}, open, playLocal))
-			.addButton(Component.translatable(older ? "craftsync.older.latest" : "craftsync.conflict.remote", host), p -> runTask(parent,
-				Component.translatable("craftsync.activity.download", state.name()), () -> {
-					if (!copied.get()) {
-						copyWorld(levelId, copyName(state.name(), SYNC.host()));
-						copied.set(true);
-					}
-					SYNC.download(world, check.head());
-				}, open, playLocal))
+			.addButton(Component.translatable(older ? "craftsync.older.latest" : "craftsync.conflict.remote", host),
+				p -> checkGame(parent, state.name(), info, true, playLocal, latest))
 			.build());
 	}
 
@@ -286,18 +295,14 @@ final class SyncFlows {
 		void accept(Sync.Check check, boolean localChanges);
 	}
 
+	/** Cancellable like any task: the check waits behind whatever the sync thread is doing, an upload over a bad network say. */
 	private static void checkThen(Screen back, Path world, CheckResult then) {
-		Minecraft mc = Minecraft.getInstance();
-		mc.gui.setScreen(new ProgressScreen(Component.translatable("craftsync.checking", WorldState.of(world).name())));
-		SYNC.execute(() -> {
-			try {
-				Sync.Check check = SYNC.check(world);
-				boolean localChanges = check.plan() == Sync.Plan.PLAY && SYNC.hasLocalChanges(world);
-				mc.execute(() -> then.accept(check, localChanges));
-			} catch (Exception e) {
-				mc.execute(() -> showError(back, e, () -> checkThen(back, world, then)));
-			}
-		});
+		AtomicReference<Sync.Check> check = new AtomicReference<>();
+		AtomicBoolean localChanges = new AtomicBoolean();
+		runTask(back, Component.translatable("craftsync.checking", WorldState.of(world).name()), () -> {
+			check.set(SYNC.check(world));
+			localChanges.set(check.get().plan() == Sync.Plan.PLAY && SYNC.hasLocalChanges(world));
+		}, () -> then.accept(check.get(), localChanges.get()));
 	}
 
 	/** Downloads a world that is on GitHub but not on this computer; it stays synced. */

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.6 - 2026-12-13
+
+- **A lost connection no longer blocks everything**: when nothing goes through for 30 seconds during an upload, it stops and goes up later, instead of hanging until the game is closed by force; "Cancel" now stops it at once
+- "Send" in the CraftSync menu can be cancelled while it checks the world, instead of waiting with no way out
+- **Quit Game waits for the upload**: quitting from the title screen while a world is still going up shows its progress and quits once it's done, or at once with "Quit anyway"
+- A world stays marked as open on another computer until that game closes it, however long ago it last saved: the warning no longer depends on both clocks agreeing
+- Bringing back an older version is refused while the world is open on another computer, which would split it in two
+- The checks before opening a world from another computer (newer Minecraft, missing mods) also apply when you pick its version after a conflict, and when the latest version is already here; mods that add biomes, structures or dimensions are named too, and a mod installed here under any name no longer counts as missing
+- Snapshots during play go up every 15 minutes instead of every minute: much less space and bandwidth used on GitHub. What isn't up yet goes up when the world closes
+- The list of synced worlds and the version each folder holds now live beside your login, outside `.minecraft/craftsync`: clearing that cache no longer makes worlds look foreign. The old files are moved at the first start
+- A change that can't go up at startup because the world also changed elsewhere says so, instead of only writing it in the log
+- A world downloaded from the online list records its version under its own folder, not the temporary download one
+- An app also installed on an organization gets a message naming it and what to do, instead of "can reach other repositories"
+- The online world list reads at most 8 worlds at a time
+- The CraftSync menu fits narrow screens and big interface sizes: a long message no longer pushes a world's buttons off the screen, and a long name is cut instead
+- A world whose repository no longer holds it (synced with another account, or a repository made again) says so in those words
+
 ## 0.3.5 - 2026-12-13
 
 - **Go back in time**: the clock next to a synced world in the CraftSync menu lists its last sessions online. "Bring back" makes one the latest version on every computer, and the one it replaces stays in the list

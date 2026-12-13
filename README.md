@@ -117,7 +117,7 @@ The mod tells you the world is open elsewhere. If you play anyway, the two games
 <summary><b>How much space does it use on GitHub?</b></summary>
 <br>
 
-Roughly the size of the world, plus what changed in your last 10 sessions. GitHub recommends staying under 1 GB per repository, which is plenty for a typical survival world.
+Roughly the size of the world, plus what changed in your last 10 sessions. While you play, a copy goes up every 15 minutes and replaces the previous one; GitHub frees the space of replaced copies on its own schedule, so the repository can look bigger for a while. GitHub recommends staying under 1 GB per repository, which is plenty for a typical survival world.
 
 On your computer too: CraftSync keeps a copy of the last version of each synced world in `.minecraft/craftsync`, so a 2 GB world takes about 4 GB of disk.
 </details>

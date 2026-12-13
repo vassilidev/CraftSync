@@ -30,7 +30,7 @@ public final class WorldState {
 	private static final String OTHER = "other";
 	// Who is logged in, set by Sync: there is one account per game.
 	static volatile Supplier<@Nullable String> account = () -> null;
-	// Branches this game folder wrote a state for, set by Sync: a map can't write there, so a state it ships can't pass for one.
+	// Branches a game on this computer wrote a state for: a map can't write there, so a state it ships can't pass for one.
 	static volatile @Nullable Path known;
 	private static final Type VERSIONS = new TypeToken<Map<String, String>>() {}.getType();
 
@@ -178,31 +178,65 @@ public final class WorldState {
 	}
 
 	/**
-	 * The version each world folder last held, kept beside {@link #known}, outside the worlds: a folder whose state names an
-	 * older one was put back from outside the game.
+	 * Keeps what the computer knows of its worlds in {@code dir}, beside the login and outside every game folder: clearing a
+	 * game's cache to free space must not make its worlds look foreign, nor forget the version each folder held. Moves there
+	 * what versions before 0.3.6 kept in {@code old}, the cache folder.
 	 */
-	private static Map<String, String> versions() throws IOException {
-		Path file = versionsFile();
-		if (file == null || !Files.exists(file)) {
-			return new TreeMap<>();
-		}
+	static void keepIn(Path dir, Path old) {
+		known = dir.resolve("known-worlds");
 		try {
-			Map<String, String> read = Json.GSON.fromJson(Files.readString(file), VERSIONS);
+			Path oldKnown = old.resolve("known-worlds");
+			if (Files.exists(oldKnown)) {
+				for (String branch : Files.readAllLines(oldKnown)) {
+					if (isBranch(branch)) {
+						remember(branch);
+					}
+				}
+				Files.delete(oldKnown);
+			}
+			Path oldVersions = old.resolve("versions.json");
+			if (Files.exists(oldVersions)) {
+				Map<String, String> versions = versions();
+				readVersions(oldVersions).forEach(versions::putIfAbsent);
+				writeVersions(versions);
+				Files.delete(oldVersions);
+			}
+		} catch (IOException e) {
+			LOG.warn("Could not move the list of synced worlds out of {}", old, e);
+		}
+	}
+
+	/** The version each world folder last held: a folder whose state names an older one was put back from outside the game. */
+	private static Map<String, String> versions() {
+		Path file = versionsFile();
+		return file == null ? new TreeMap<>() : readVersions(file);
+	}
+
+	private static Map<String, String> readVersions(Path file) {
+		try {
+			Map<String, String> read = Files.exists(file) ? Json.GSON.fromJson(Files.readString(file), VERSIONS) : null;
 			return read == null ? new TreeMap<>() : new TreeMap<>(read);
-		} catch (RuntimeException e) {
+		} catch (IOException | RuntimeException e) {
 			LOG.warn("Ignoring unreadable {}", file, e);
 			return new TreeMap<>();
 		}
 	}
 
 	private static void recordVersion(Path world, String commit) throws IOException {
-		Path file = versionsFile();
 		Map<String, String> versions = versions();
-		if (file == null || commit.equals(versions.get(key(world)))) {
+		if (commit.equals(versions.get(key(world)))) {
 			return;
 		}
 		versions.keySet().removeIf(folder -> !Files.isDirectory(Path.of(folder)));
 		versions.put(key(world), commit);
+		writeVersions(versions);
+	}
+
+	private static void writeVersions(Map<String, String> versions) throws IOException {
+		Path file = versionsFile();
+		if (file == null) {
+			return;
+		}
 		Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
 		Files.createDirectories(file.getParent());
 		Files.writeString(tmp, Json.GSON.toJson(versions));
