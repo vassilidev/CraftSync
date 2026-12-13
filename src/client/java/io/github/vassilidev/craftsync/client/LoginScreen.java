@@ -1,6 +1,7 @@
 package io.github.vassilidev.craftsync.client;
 
 import com.mojang.blaze3d.Blaze3D;
+import io.github.vassilidev.craftsync.github.Account;
 import java.net.URI;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphicsExtractor;

@@ -1,5 +1,9 @@
 package io.github.vassilidev.craftsync.client;
 
+import static io.github.vassilidev.craftsync.client.CraftSyncClient.SYNC;
+
+import io.github.vassilidev.craftsync.sync.Activity;
+import io.github.vassilidev.craftsync.sync.Message;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.LoadingDotsText;
@@ -58,7 +62,7 @@ final class ProgressScreen extends Screen {
 	 */
 	private void updatePlayLocal() {
 		if (playLocalButton != null) {
-			playLocalButton.visible = ticks >= SLOW_TICKS && WorldSync.activity == null && WorldSync.progress < 0 && !WorldSync.finishing;
+			playLocalButton.visible = ticks >= SLOW_TICKS && Activity.current() == null && Activity.progress() < 0 && !SYNC.finishing();
 		}
 	}
 
@@ -80,9 +84,9 @@ final class ProgressScreen extends Screen {
 		int cx = width / 2;
 		int cy = height / 2;
 		graphics.blitSprite(RenderPipelines.GUI_TEXTURED, CraftSyncClient.SYNCING, cx - 16, cy - 48, 32, 32);
-		Component activity = WorldSync.activity;
-		graphics.centeredText(font, activity != null ? activity : title, cx, cy - 6, 0xFFFFFFFF);
-		float progress = WorldSync.progress;
+		Message activity = Activity.current();
+		graphics.centeredText(font, activity != null ? CraftSyncClient.text(activity) : title, cx, cy - 6, 0xFFFFFFFF);
+		float progress = Activity.progress();
 		if (progress >= 0) {
 			int x = cx - 91;
 			graphics.fill(x - 1, cy + 9, x + 183, cy + 16, 0xFF000000);

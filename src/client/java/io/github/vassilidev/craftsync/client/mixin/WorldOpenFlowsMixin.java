@@ -1,6 +1,6 @@
 package io.github.vassilidev.craftsync.client.mixin;
 
-import io.github.vassilidev.craftsync.client.CraftSyncClient;
+import io.github.vassilidev.craftsync.client.WorldOpening;
 import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class WorldOpenFlowsMixin {
 	@Inject(method = "openWorld", at = @At("HEAD"), cancellable = true)
 	private void craftsync$syncBeforeOpen(String levelId, Runnable onCancel, CallbackInfo ci) {
-		if (CraftSyncClient.interceptOpen((WorldOpenFlows) (Object) this, levelId, onCancel)) {
+		if (WorldOpening.intercept((WorldOpenFlows) (Object) this, levelId, onCancel)) {
 			ci.cancel();
 		}
 	}

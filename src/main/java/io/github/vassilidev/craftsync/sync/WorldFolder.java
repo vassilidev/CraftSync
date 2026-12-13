@@ -1,0 +1,217 @@
+package io.github.vassilidev.craftsync.sync;
+
+import static io.github.vassilidev.craftsync.CraftSync.LOG;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectInserter;
+
+/** Everything that reads or rewrites a world folder on disk. */
+public final class WorldFolder {
+	static final String ASIDE = WorldState.FILE + ".aside";
+	static final String JOURNAL = WorldState.FILE + ".journal";
+
+	private WorldFolder() {}
+
+	static boolean excluded(String path) {
+		String name = path.substring(path.lastIndexOf('/') + 1);
+		return path.equals("session.lock")
+			|| path.equals(WorldInfo.FILE)
+			|| path.startsWith(WorldState.FILE)
+			|| name.startsWith("DistantHorizons")
+			|| name.equals(".DS_Store");
+	}
+
+	/** Size and date of every file that is synced. */
+	static Map<String, long[]> scan(Path world) throws IOException {
+		recover(world);
+		Map<String, long[]> files = new TreeMap<>();
+		Files.walkFileTree(world, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+				String path = world.relativize(file).toString().replace('\\', '/');
+				if (attrs.isRegularFile() && !excluded(path)) {
+					files.put(path, new long[]{attrs.size(), attrs.lastModifiedTime().toMillis()});
+				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
+				// A file that vanished mid-scan is fine; one we can't read must not be mistaken for a deletion.
+				if (e instanceof NoSuchFileException) {
+					return FileVisitResult.CONTINUE;
+				}
+				throw e;
+			}
+		});
+		return files;
+	}
+
+	static Set<String> changedSince(Map<String, long[]> scan, Map<String, FileMeta> previous) {
+		Set<String> changed = new HashSet<>();
+		scan.forEach((path, stat) -> {
+			FileMeta old = previous.get(path);
+			if (old == null || old.size() != stat[0] || old.mtime() != stat[1]) {
+				changed.add(path);
+			}
+		});
+		return changed;
+	}
+
+	/** Every file with its git hash; only files whose size or date moved since {@code previous} are hashed again. */
+	static Map<String, FileMeta> manifest(Path world, Map<String, FileMeta> previous) throws IOException {
+		Map<String, long[]> scan = scan(world);
+		Set<String> changed = changedSince(scan, previous);
+		Map<String, FileMeta> manifest = new TreeMap<>();
+		ObjectInserter.Formatter formatter = new ObjectInserter.Formatter();
+		for (Map.Entry<String, long[]> e : scan.entrySet()) {
+			String path = e.getKey();
+			if (changed.contains(path)) {
+				try (InputStream in = Files.newInputStream(world.resolve(path))) {
+					String sha = formatter.idFor(Constants.OBJ_BLOB, e.getValue()[0], in).name();
+					manifest.put(path, new FileMeta(e.getValue()[0], e.getValue()[1], sha));
+				}
+			} else {
+				manifest.put(path, previous.get(path));
+			}
+		}
+		return manifest;
+	}
+
+	static boolean sameContent(Map<String, FileMeta> local, Map<String, String> other) {
+		if (local.size() != other.size()) {
+			return false;
+		}
+		for (Map.Entry<String, FileMeta> e : local.entrySet()) {
+			if (!e.getValue().sha().equals(other.get(e.getKey()))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static Map<String, String> shas(Map<String, FileMeta> files) {
+		Map<String, String> out = new TreeMap<>();
+		files.forEach((path, meta) -> out.put(path, meta.sha()));
+		return out;
+	}
+
+	static Map<String, String> names(Map<String, ObjectId> files) {
+		Map<String, String> out = new TreeMap<>();
+		files.forEach((path, id) -> out.put(path, id.name()));
+		return out;
+	}
+
+	/** True when none of {@code paths} moved since {@code scan}: a copy made in between can't be torn. */
+	static boolean unchanged(Path world, Map<String, long[]> scan, Set<String> paths) throws IOException {
+		for (String path : paths) {
+			BasicFileAttributes attrs = Files.readAttributes(world.resolve(path), BasicFileAttributes.class);
+			long[] before = scan.get(path);
+			if (attrs.size() != before[0] || attrs.lastModifiedTime().toMillis() != before[1]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Moves downloaded files into the world. Replaced files wait in a folder inside the world and a journal lists the files
+	 * that didn't exist before, so a failure, or even a crash, can always put the world back exactly as it was.
+	 */
+	static void swapIn(Path world, Path downloaded, List<String> todo, List<String> gone) throws IOException {
+		recover(world);
+		Path aside = world.resolve(ASIDE);
+		Files.write(world.resolve(JOURNAL), todo.stream().filter(path -> !Files.exists(world.resolve(path))).toList());
+		try {
+			for (String path : Stream.concat(todo.stream(), gone.stream()).toList()) {
+				Path current = world.resolve(path);
+				if (Files.exists(current)) {
+					Path keep = aside.resolve(path);
+					Files.createDirectories(keep.getParent());
+					Files.move(current, keep);
+				}
+			}
+			for (String path : todo) {
+				Path target = world.resolve(path);
+				Files.createDirectories(target.getParent());
+				Files.move(downloaded.resolve(path), target);
+			}
+		} catch (IOException e) {
+			recover(world);
+			throw e;
+		}
+		// Deleting the journal is the commit point: from here on the new version is the world.
+		Files.delete(world.resolve(JOURNAL));
+		deleteTree(aside);
+	}
+
+	/** Undoes an interrupted {@link #swapIn}: new files go away, the files set aside come back. */
+	public static void recover(Path world) throws IOException {
+		Path journal = world.resolve(JOURNAL);
+		Path aside = world.resolve(ASIDE);
+		if (!Files.exists(journal)) {
+			deleteTree(aside);
+			return;
+		}
+		LOG.warn("Restoring {} after an interrupted download", world);
+		for (String created : Files.readAllLines(journal)) {
+			Files.deleteIfExists(world.resolve(created));
+		}
+		if (Files.exists(aside)) {
+			try (Stream<Path> files = Files.walk(aside)) {
+				for (Path file : files.filter(Files::isRegularFile).toList()) {
+					Path target = world.resolve(aside.relativize(file).toString());
+					Files.createDirectories(target.getParent());
+					Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+				}
+			}
+		}
+		Files.delete(journal);
+		deleteTree(aside);
+	}
+
+	static void deleteTree(Path dir) throws IOException {
+		if (Files.exists(dir)) {
+			try (Stream<Path> files = Files.walk(dir)) {
+				for (Path p : files.sorted(Comparator.reverseOrder()).toList()) {
+					Files.delete(p);
+				}
+			}
+		}
+	}
+
+	/** Copies a world without its sync state: the copy is a separate world. */
+	public static void copyTree(Path from, Path to) throws IOException {
+		try (Stream<Path> files = Files.walk(from)) {
+			for (Path p : files.toList()) {
+				String path = from.relativize(p).toString().replace('\\', '/');
+				if (path.equals("session.lock") || path.startsWith(WorldState.FILE)) {
+					continue;
+				}
+				Path target = to.resolve(from.relativize(p).toString());
+				if (Files.isDirectory(p)) {
+					Files.createDirectories(target);
+				} else {
+					Files.copy(p, target, StandardCopyOption.COPY_ATTRIBUTES);
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,12 @@
+package io.github.vassilidev.craftsync.sync;
+
+/** The world being played, as the sync engine needs it: saving is the game's job. */
+public interface Game {
+	boolean running();
+
+	/** Called on the server thread during a save: writes every chunk to disk now, which ends in another save event. */
+	void flushNow();
+
+	/** Asks the server for a full save as soon as it can. */
+	void requestSave();
+}

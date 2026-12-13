@@ -6,7 +6,11 @@
 	"description": "Your singleplayer worlds, on all your computers. Synced through a private GitHub repository.",
 	"authors": ["vassilidev"],
 	"contact": {
-		"sources": "https://github.com/vassilidev/CraftSync"
+		"homepage": "https://vassilidev.github.io/CraftSync/",
+		"sources": "https://github.com/vassilidev/CraftSync",
+		"issues": "https://github.com/vassilidev/CraftSync/issues",
+		"modrinth": "https://modrinth.com/mod/craftsync",
+		"curseforge": "https://www.curseforge.com/minecraft/mc-mods/craftsync"
 	},
 	"license": "MIT",
 	"icon": "assets/craftsync/icon.png",

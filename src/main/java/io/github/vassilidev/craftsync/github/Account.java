@@ -1,4 +1,6 @@
-package io.github.vassilidev.craftsync.client;
+package io.github.vassilidev.craftsync.github;
+
+import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -6,6 +8,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.github.vassilidev.craftsync.CraftSync;
+import io.github.vassilidev.craftsync.sync.Message;
+import io.github.vassilidev.craftsync.sync.Storage;
+import io.github.vassilidev.craftsync.sync.SyncException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
@@ -19,13 +25,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.network.chat.Component;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.jspecify.annotations.Nullable;
 
-final class Account {
-	static final String REPO_NAME = "craftsync-worlds";
+/** The player's GitHub account: device-flow login, the private repository the worlds live in, and the REST calls git can't make. */
+public final class Account {
+	private static final String REPO_NAME = "craftsync-worlds";
 
 	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
 	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
@@ -35,44 +41,69 @@ final class Account {
 		.followRedirects(HttpClient.Redirect.NORMAL)
 		.build();
 
-	record Saved(String token, String login) {}
+	private record Saved(String token, String login) {}
 
-	record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
+	public record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
 
 	private static volatile @Nullable Saved current = load();
 
+	/** The worlds repository, as the sync engine sees it. */
+	public static final Storage STORAGE = new Storage() {
+		@Override
+		public boolean connected() {
+			return Account.connected();
+		}
+
+		@Override
+		public String url() {
+			return "https://github.com/" + current.login() + "/" + REPO_NAME + ".git";
+		}
+
+		@Override
+		public CredentialsProvider credentials() {
+			return new UsernamePasswordCredentialsProvider("x-access-token", current.token());
+		}
+
+		@Override
+		public boolean pruneHistory(String branch, int keep) throws IOException {
+			return Account.pruneHistory(branch, keep);
+		}
+
+		@Override
+		public byte @Nullable [] readFile(String branch, String path) throws IOException {
+			return Account.readFile(branch, path);
+		}
+
+		@Override
+		public SyncException refused() {
+			return expired();
+		}
+	};
+
 	private Account() {}
 
-	static boolean connected() {
+	public static boolean connected() {
 		return current != null;
 	}
 
-	static String login() {
+	public static String login() {
 		return current.login();
 	}
 
-	static String remoteUrl() {
-		return "https://github.com/" + current.login() + "/" + REPO_NAME + ".git";
-	}
-
-	static CredentialsProvider credentials() {
-		return new UsernamePasswordCredentialsProvider("x-access-token", current.token());
-	}
-
-	static boolean hasClientId() {
+	public static boolean hasClientId() {
 		return !clientId().isBlank();
 	}
 
-	static boolean looksLikeClientId(String value) {
+	public static boolean looksLikeClientId(String value) {
 		return value.strip().matches("[A-Za-z0-9.]{16,40}");
 	}
 
-	static void setClientId(String value) throws IOException {
+	public static void setClientId(String value) throws IOException {
 		Files.writeString(CLIENT_ID_FILE, value.strip());
 	}
 
 	private static String builtInClientId() {
-		return FabricLoader.getInstance().getModContainer(CraftSyncClient.MOD_ID)
+		return FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
 			.map(mod -> mod.getMetadata().getCustomValue("craftsync:client_id"))
 			.map(value -> value.getAsString())
 			.orElse("");
@@ -90,7 +121,7 @@ final class Account {
 		}
 	}
 
-	static DeviceCode startLogin() throws IOException {
+	public static DeviceCode startLogin() throws IOException {
 		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + "&scope=repo"), HttpResponse.BodyHandlers.ofString());
 		JsonObject o = response.statusCode() < 300 ? JsonParser.parseString(response.body()).getAsJsonObject() : null;
 		if (o == null || o.has("error")) {
@@ -98,12 +129,12 @@ final class Account {
 			if (builtInClientId().isBlank()) {
 				Files.deleteIfExists(CLIENT_ID_FILE);
 			}
-			throw new SyncException(Component.translatable("craftsync.login.bad_client_id"), SyncException.Next.FIX_IN_MENU);
+			throw new SyncException(new Message("craftsync.login.bad_client_id"), SyncException.Next.FIX_IN_MENU);
 		}
 		return new DeviceCode(o.get("device_code").getAsString(), o.get("user_code").getAsString(), o.get("verification_uri").getAsString(), o.get("interval").getAsInt());
 	}
 
-	static boolean finishLogin(DeviceCode code, BooleanSupplier cancelled) throws IOException {
+	public static boolean finishLogin(DeviceCode code, BooleanSupplier cancelled) throws IOException {
 		int interval = code.interval();
 		String token = null;
 		while (token == null) {
@@ -121,8 +152,8 @@ final class Account {
 				switch (o.get("error").getAsString()) {
 					case "authorization_pending" -> {}
 					case "slow_down" -> interval = o.has("interval") ? o.get("interval").getAsInt() : interval + 5;
-					case "expired_token" -> throw new SyncException(Component.translatable("craftsync.login.expired"), SyncException.Next.RETRY);
-					case "access_denied" -> throw new SyncException(Component.translatable("craftsync.login.denied"), SyncException.Next.RETRY);
+					case "expired_token" -> throw new SyncException(new Message("craftsync.login.expired"), SyncException.Next.RETRY);
+					case "access_denied" -> throw new SyncException(new Message("craftsync.login.denied"), SyncException.Next.RETRY);
 					default -> throw new IOException("Device login failed: " + o.get("error").getAsString());
 				}
 			}
@@ -136,12 +167,12 @@ final class Account {
 		return true;
 	}
 
-	static void logout() throws IOException {
+	public static void logout() throws IOException {
 		Files.deleteIfExists(FILE);
 		current = null;
 	}
 
-	static byte @Nullable [] readFile(String branch, String path) throws IOException {
+	private static byte @Nullable [] readFile(String branch, String path) throws IOException {
 		HttpRequest request = request(current.token(), "/repos/" + current.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(branch))
 			.header("Accept", "application/vnd.github.raw")
 			.GET()
@@ -155,7 +186,7 @@ final class Account {
 	}
 
 	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. Returns true if the branch was rewritten. */
-	static boolean pruneHistory(String branch, int keep) throws IOException {
+	private static boolean pruneHistory(String branch, int keep) throws IOException {
 		String token = current.token();
 		String repo = "/repos/" + current.login() + "/" + REPO_NAME;
 		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (keep + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
@@ -259,14 +290,14 @@ final class Account {
 	}
 
 	/** Forgets a token GitHub no longer accepts, so the menu offers to log in again. */
-	static SyncException expired() {
+	private static SyncException expired() {
 		current = null;
 		try {
 			Files.deleteIfExists(FILE);
 		} catch (IOException e) {
-			CraftSyncClient.LOGGER.warn("Could not delete {}", FILE, e);
+			LOG.warn("Could not delete {}", FILE, e);
 		}
-		return new SyncException(Component.translatable("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
+		return new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
 	}
 
 	private static void sleep(int seconds) throws InterruptedIOException {
@@ -286,7 +317,7 @@ final class Account {
 		try {
 			return Files.exists(FILE) ? GSON.fromJson(Files.readString(FILE), Saved.class) : null;
 		} catch (IOException | RuntimeException e) {
-			CraftSyncClient.LOGGER.warn("Ignoring unreadable {}", FILE, e);
+			LOG.warn("Ignoring unreadable {}", FILE, e);
 			return null;
 		}
 	}

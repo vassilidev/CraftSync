@@ -1,11 +1,14 @@
 package io.github.vassilidev.craftsync.client;
 
+import static io.github.vassilidev.craftsync.CraftSync.LOG;
+import static io.github.vassilidev.craftsync.client.CraftSyncClient.SYNC;
+
+import io.github.vassilidev.craftsync.sync.Sync;
+import io.github.vassilidev.craftsync.sync.SyncException;
+import io.github.vassilidev.craftsync.sync.WorldFolder;
+import io.github.vassilidev.craftsync.sync.WorldInfo;
+import io.github.vassilidev.craftsync.sync.WorldState;
 import java.io.IOException;
-import java.net.SocketException;
-import java.net.SocketTimeoutException;
-import java.net.UnknownHostException;
-import java.net.http.HttpTimeoutException;
-import java.nio.channels.UnresolvedAddressException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -53,15 +56,15 @@ final class SyncFlows {
 	}
 
 	/** The line under a world's name: only on this computer, not uploaded yet, or when it last matched GitHub. */
-	static Component status(WorldSync.@Nullable State state) {
+	static Component status(@Nullable WorldState state) {
 		if (state == null) {
 			return Component.translatable("craftsync.status.local");
 		}
-		if (state.commit == null) {
+		if (!state.uploaded()) {
 			return Component.translatable("craftsync.status.never");
 		}
-		return state.synced > 0
-			? Component.translatable("craftsync.status.synced", ago(state.synced))
+		return state.synced() > 0
+			? Component.translatable("craftsync.status.synced", ago(state.synced()))
 			: Component.translatable("craftsync.status.synced_plain");
 	}
 
@@ -73,7 +76,7 @@ final class SyncFlows {
 	static void runTask(Screen back, Component title, Task task, Runnable then, @Nullable Runnable playLocal) {
 		Minecraft mc = Minecraft.getInstance();
 		mc.gui.setScreen(new ProgressScreen(title));
-		WorldSync.IO.execute(() -> {
+		SYNC.execute(() -> {
 			try {
 				task.run();
 				mc.execute(then);
@@ -88,12 +91,12 @@ final class SyncFlows {
 	}
 
 	static void showError(Screen back, Throwable error, Runnable retry, @Nullable Runnable playLocal) {
-		CraftSyncClient.LOGGER.warn("CraftSync action failed", error);
+		LOG.warn("CraftSync action failed", error);
 		Minecraft mc = Minecraft.getInstance();
 		PopupScreen.Builder popup = new PopupScreen.Builder(back, Component.translatable("craftsync.error.title"))
 			.setWidth(340)
 			.addMessage(describe(error));
-		SyncException known = find(error);
+		SyncException known = SyncException.find(error);
 		switch (known != null ? known.next : SyncException.Next.RETRY) {
 			case FIX_IN_MENU -> popup.addButton(Component.translatable("craftsync.error.fix"),
 				p -> mc.gui.setScreen(back instanceof SyncScreen ? back : new SyncScreen(back)));
@@ -108,80 +111,54 @@ final class SyncFlows {
 	}
 
 	static Component describe(Throwable error) {
-		SyncException known = find(error);
-		if (known != null) {
-			return known.text;
-		}
-		if (isOffline(error)) {
-			return Component.translatable("craftsync.error.network");
-		}
-		return Component.translatable("craftsync.error.generic");
-	}
-
-	static boolean isOffline(Throwable error) {
-		for (Throwable t = error; t != null; t = t.getCause()) {
-			if (t instanceof SocketException || t instanceof UnknownHostException || t instanceof SocketTimeoutException
-				|| t instanceof HttpTimeoutException || t instanceof UnresolvedAddressException) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static SyncException find(Throwable error) {
-		for (Throwable t = error; t != null; t = t.getCause()) {
-			if (t instanceof SyncException e) {
-				return e;
-			}
-		}
-		return null;
+		return CraftSyncClient.text(SyncException.describe(error));
 	}
 
 	/** Decides what happens before a synced world opens: play, download first, or ask which version wins. */
-	static void resolve(Screen parent, Path world, WorldSync.Check check, Runnable open) {
+	static void resolve(Screen parent, Path world, Sync.Check check, Runnable open) {
 		resolve(parent, world, check, open, open);
 	}
 
-	static void resolve(Screen parent, Path world, WorldSync.Check check, Runnable open, @Nullable Runnable playLocal) {
+	static void resolve(Screen parent, Path world, Sync.Check check, Runnable open, @Nullable Runnable playLocal) {
 		Minecraft mc = Minecraft.getInstance();
-		WorldSync.State state = WorldSync.state(world);
-		WorldSync.Info info = check.info();
+		WorldState state = WorldState.of(world);
+		WorldInfo info = check.info();
 		String host = info != null ? info.host() : "?";
-		Component downloading = Component.translatable("craftsync.activity.download", state.name);
+		Component downloading = Component.translatable("craftsync.activity.download", state.name());
 
 		Runnable proceed = switch (check.plan()) {
 			case PLAY -> open;
-			case DOWNLOAD -> () -> runTask(parent, downloading, () -> WorldSync.download(world, WorldSync.state(world), check.head()), open, playLocal);
+			case DOWNLOAD -> () -> runTask(parent, downloading, () -> SYNC.download(world, check.head()), open, playLocal);
 			case CONFLICT -> () -> {
 				String when = info != null ? date(info.time()) : "?";
 				String levelId = world.getFileName().toString();
 				// Whichever version loses is kept as its own world: nothing is ever thrown away. Made once, even on retry.
 				AtomicBoolean copied = new AtomicBoolean();
-				mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.conflict.title", state.name))
+				mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.conflict.title", state.name()))
 					.setWidth(420)
 					.addMessage(Component.translatable("craftsync.conflict.message", host, when))
 					.addButton(Component.translatable("craftsync.conflict.local"), p -> runTask(parent,
-						Component.translatable("craftsync.activity.upload", state.name), () -> {
+						Component.translatable("craftsync.activity.upload", state.name()), () -> {
 							if (!copied.get()) {
-								copyRemote(levelId, check.head(), copyName(state.name, host));
+								copyRemote(levelId, check.head(), copyName(state.name(), host));
 								copied.set(true);
 							}
-							WorldSync.uploadClosedWorld(world, WorldSync.state(world), check.head());
+							SYNC.uploadClosedWorld(world, check.head());
 						}, open, playLocal))
 					.addButton(Component.translatable("craftsync.conflict.remote", host), p -> runTask(parent, downloading, () -> {
 							if (!copied.get()) {
-								copyWorld(levelId, copyName(state.name, WorldSync.host()));
+								copyWorld(levelId, copyName(state.name(), SYNC.host()));
 								copied.set(true);
 							}
-							WorldSync.download(world, WorldSync.state(world), check.head());
+							SYNC.download(world, check.head());
 						}, open, playLocal))
 					.build());
 			};
 		};
 
 		// Only when opening to play: playing in parallel is what splits a world in two.
-		if (playLocal != null && info != null && info.openElsewhere()) {
-			mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name, host))
+		if (playLocal != null && info != null && SYNC.openElsewhere(info)) {
+			mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name(), host))
 				.addMessage(Component.translatable("craftsync.open_elsewhere.message"))
 				.addButton(Component.translatable("craftsync.open_elsewhere.play"), p -> proceed.run())
 				.addButton(CommonComponents.GUI_CANCEL, p -> mc.gui.setScreen(parent))
@@ -193,18 +170,18 @@ final class SyncFlows {
 
 	/** "Upload" in the world list: this computer's version goes to GitHub, but never over a newer one. */
 	static void send(Screen back, Path world, Runnable done) {
-		String name = WorldSync.state(world).name;
+		String name = WorldState.of(world).name();
 		checkThen(back, world, (check, localChanges) -> {
 			switch (check.plan()) {
 				case PLAY -> {
 					AtomicBoolean sent = new AtomicBoolean();
-					runTask(back, Component.translatable("craftsync.activity.upload", name), () -> sent.set(WorldSync.send(world)), () -> {
+					runTask(back, Component.translatable("craftsync.activity.upload", name), () -> sent.set(SYNC.send(world)), () -> {
 						CraftSyncClient.toast(sent.get() ? "craftsync.toast.sent" : "craftsync.toast.up_to_date", name);
 						done.run();
 					});
 				}
 				case DOWNLOAD -> {
-					WorldSync.Info info = check.info();
+					WorldInfo info = check.info();
 					Minecraft.getInstance().gui.setScreen(new PopupScreen.Builder(back, Component.translatable("craftsync.newer.title"))
 						.setWidth(340)
 						.addMessage(Component.translatable("craftsync.newer.message", name, info != null ? info.host() : "?", info != null ? date(info.time()) : "?"))
@@ -219,9 +196,9 @@ final class SyncFlows {
 
 	/** "Download" in the world list: the GitHub version comes down, but never over changes GitHub doesn't have yet. */
 	static void receive(Screen back, Path world, Runnable done) {
-		String name = WorldSync.state(world).name;
+		String name = WorldState.of(world).name();
 		checkThen(back, world, (check, localChanges) -> {
-			if (check.plan() != WorldSync.Plan.PLAY) {
+			if (check.plan() != Sync.Plan.PLAY) {
 				resolve(back, world, check, received(name, done), null);
 			} else if (localChanges) {
 				Minecraft.getInstance().gui.setScreen(new PopupScreen.Builder(back, Component.translatable("craftsync.local_newer.title"))
@@ -245,16 +222,16 @@ final class SyncFlows {
 	}
 
 	private interface CheckResult {
-		void accept(WorldSync.Check check, boolean localChanges);
+		void accept(Sync.Check check, boolean localChanges);
 	}
 
 	private static void checkThen(Screen back, Path world, CheckResult then) {
 		Minecraft mc = Minecraft.getInstance();
-		mc.gui.setScreen(new ProgressScreen(Component.translatable("craftsync.checking", WorldSync.state(world).name)));
-		WorldSync.IO.execute(() -> {
+		mc.gui.setScreen(new ProgressScreen(Component.translatable("craftsync.checking", WorldState.of(world).name())));
+		SYNC.execute(() -> {
 			try {
-				WorldSync.Check check = WorldSync.check(world);
-				boolean localChanges = check.plan() == WorldSync.Plan.PLAY && WorldSync.hasLocalChanges(world);
+				Sync.Check check = SYNC.check(world);
+				boolean localChanges = check.plan() == Sync.Plan.PLAY && SYNC.hasLocalChanges(world);
 				mc.execute(() -> then.accept(check, localChanges));
 			} catch (Exception e) {
 				mc.execute(() -> showError(back, e, () -> checkThen(back, world, then)));
@@ -263,13 +240,13 @@ final class SyncFlows {
 	}
 
 	/** Downloads a world that is on GitHub but not on this computer; it stays synced. */
-	static void download(Screen back, WorldSync.RemoteWorld remote, Runnable done) {
+	static void download(Screen back, Sync.RemoteWorld remote, Runnable done) {
 		String name = remote.info().name();
 		LevelStorageSource source = Minecraft.getInstance().getLevelSource();
 		runTask(back, Component.translatable("craftsync.activity.download", name), () -> {
 			Files.createDirectories(source.getBaseDir());
 			String id = FileUtil.findAvailableName(source.getBaseDir(), name, "");
-			WorldSync.clone(source.getLevelPath(id), remote);
+			SYNC.clone(source.getLevelPath(id), remote);
 		}, () -> {
 			CraftSyncClient.toast("craftsync.toast.got", name);
 			done.run();
@@ -277,13 +254,13 @@ final class SyncFlows {
 	}
 
 	/** Downloads the GitHub version of a world as a separate, unsynced world. */
-	static void copy(Screen back, WorldSync.RemoteWorld remote, Runnable done) {
+	static void copy(Screen back, Sync.RemoteWorld remote, Runnable done) {
 		String name = Component.translatable("craftsync.copy.name", remote.info().name()).getString();
 		LevelStorageSource source = Minecraft.getInstance().getLevelSource();
 		runTask(back, Component.translatable("craftsync.activity.copy", remote.info().name()), () -> {
 			Files.createDirectories(source.getBaseDir());
 			String id = FileUtil.findAvailableName(source.getBaseDir(), name, "");
-			WorldSync.extract(WorldSync.latest(remote.branch()), source.getLevelPath(id));
+			SYNC.extract(SYNC.latest(remote.branch()), source.getLevelPath(id));
 			rename(source, id, name);
 		}, () -> {
 			CraftSyncClient.toast("craftsync.toast.copied", name);
@@ -299,7 +276,7 @@ final class SyncFlows {
 	static void copyWorld(String levelId, String newName) throws IOException {
 		LevelStorageSource source = Minecraft.getInstance().getLevelSource();
 		String id = FileUtil.findAvailableName(source.getBaseDir(), levelId, "");
-		WorldSync.copyTree(source.getLevelPath(levelId), source.getLevelPath(id));
+		WorldFolder.copyTree(source.getLevelPath(levelId), source.getLevelPath(id));
 		rename(source, id, newName);
 	}
 
@@ -307,7 +284,7 @@ final class SyncFlows {
 	static void copyRemote(String levelId, RevCommit commit, String newName) throws Exception {
 		LevelStorageSource source = Minecraft.getInstance().getLevelSource();
 		String id = FileUtil.findAvailableName(source.getBaseDir(), levelId, "");
-		WorldSync.extract(commit, source.getLevelPath(id));
+		SYNC.extract(commit, source.getLevelPath(id));
 		rename(source, id, newName);
 	}
 

@@ -1,6 +1,6 @@
 package io.github.vassilidev.craftsync.client.mixin;
 
-import io.github.vassilidev.craftsync.client.CraftSyncClient;
+import io.github.vassilidev.craftsync.client.MenuButtons;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -15,7 +15,7 @@ abstract class WorldListEntryMixin {
 	@Inject(method = "extractContent", at = @At("TAIL"))
 	private void craftsync$cloudBadge(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float a, CallbackInfo ci) {
 		WorldSelectionList.WorldListEntry self = (WorldSelectionList.WorldListEntry) (Object) this;
-		Identifier badge = CraftSyncClient.badge(self.getLevelSummary().getLevelId());
+		Identifier badge = MenuButtons.badge(self.getLevelSummary().getLevelId());
 		if (badge != null) {
 			graphics.blitSprite(RenderPipelines.GUI_TEXTURED, badge, self.getContentRight() - 18, self.getContentY() + 2, 16, 16);
 		}

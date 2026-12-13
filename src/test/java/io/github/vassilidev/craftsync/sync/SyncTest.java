@@ -1,0 +1,281 @@
+package io.github.vassilidev.craftsync.sync;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Two computers sharing one repository, played through the engine the way the game drives it. */
+class SyncTest {
+	@TempDir
+	Path tmp;
+	private LocalStorage remote;
+	private final List<Message> toasts = Collections.synchronizedList(new ArrayList<>());
+
+	@BeforeEach
+	void setUp() throws Exception {
+		remote = new LocalStorage(tmp.resolve("remote.git"));
+	}
+
+	private Sync pc(String name) {
+		return new Sync(tmp.resolve(name), remote, toasts::add);
+	}
+
+	private Path newWorld(String pc) throws IOException {
+		Path world = tmp.resolve(pc + "-saves").resolve("Monde");
+		write(world, "level.dat", "level");
+		write(world, "region/r.0.0.mca", "region");
+		return world;
+	}
+
+	private static void write(Path world, String path, String text) throws IOException {
+		Path file = world.resolve(path);
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, text);
+	}
+
+	private static String read(Path world, String path) throws IOException {
+		return Files.readString(world.resolve(path));
+	}
+
+	private static void drain(Sync sync) throws InterruptedException {
+		CountDownLatch done = new CountDownLatch(1);
+		sync.execute(done::countDown);
+		assertTrue(done.await(60, SECONDS));
+	}
+
+	private boolean toasted(String key) {
+		synchronized (toasts) {
+			return toasts.stream().anyMatch(m -> m.key().equals(key));
+		}
+	}
+
+	/** Computer A turns sync on, computer B gets the world: same files, same version. */
+	private Path[] shared(Sync a, Sync b) throws Exception {
+		Path worldA = newWorld("a");
+		a.enable(worldA, "Monde");
+		Path worldB = tmp.resolve("b-saves").resolve("Monde");
+		b.clone(worldB, b.remoteWorlds().getFirst());
+		return new Path[] {worldA, worldB};
+	}
+
+	@Test
+	void anotherComputerGetsTheSameWorld() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+
+		List<Sync.RemoteWorld> online = b.remoteWorlds();
+		assertEquals(1, online.size());
+		assertEquals("Monde", online.getFirst().info().name());
+		assertEquals("region", read(worlds[1], "region/r.0.0.mca"));
+		assertEquals("level", read(worlds[1], "level.dat"));
+		assertFalse(Files.exists(worlds[1].resolve(WorldInfo.FILE)));
+		assertEquals(WorldState.of(worlds[0]).commit, WorldState.of(worlds[1]).commit);
+		assertEquals(Sync.Plan.PLAY, b.check(worlds[1]).plan());
+		assertFalse(a.send(worlds[0]), "nothing new to upload");
+	}
+
+	@Test
+	void aNewerVersionIsDownloadedBeforePlaying() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		write(worlds[1], "region/r.0.0.mca", "played on B");
+		write(worlds[1], "region/r.1.0.mca", "new chunk");
+		assertTrue(b.send(worlds[1]));
+
+		Sync.Check check = a.check(worlds[0]);
+		assertEquals(Sync.Plan.DOWNLOAD, check.plan());
+		a.download(worlds[0], check.head());
+		assertEquals("played on B", read(worlds[0], "region/r.0.0.mca"));
+		assertEquals("new chunk", read(worlds[0], "region/r.1.0.mca"));
+		assertEquals(Sync.Plan.PLAY, a.check(worlds[0]).plan());
+		assertFalse(Files.exists(worlds[0].resolve(WorldFolder.JOURNAL)));
+		assertFalse(Files.exists(worlds[0].resolve(WorldFolder.ASIDE)));
+	}
+
+	@Test
+	void neverUploadsOverAVersionThisComputerHasNotSeen() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		write(worlds[1], "region/r.0.0.mca", "played on B");
+		assertTrue(b.send(worlds[1]));
+		String fromB = WorldState.of(worlds[1]).commit;
+		write(worlds[0], "region/r.0.0.mca", "played on A, offline");
+
+		SyncException refused = assertThrows(SyncException.class, () -> a.send(worlds[0]));
+		assertEquals("craftsync.error.moved", refused.text.key());
+		assertEquals(fromB, remote.head(WorldState.of(worlds[0]).branch).name());
+
+		Sync.Check check = a.check(worlds[0]);
+		assertEquals(Sync.Plan.CONFLICT, check.plan());
+
+		// "Keep this computer's version": it goes on top of B's, which stays in the history.
+		a.uploadClosedWorld(worlds[0], check.head());
+		RevCommit head = remote.head(WorldState.of(worlds[0]).branch);
+		assertEquals(fromB, head.getParent(0).name());
+		assertEquals(Sync.Plan.DOWNLOAD, b.check(worlds[1]).plan());
+	}
+
+	@Test
+	void aFolderCopiedByHandIsNotTheSyncedWorld() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		Path copy = world.resolveSibling("Monde (copie)");
+		try (Stream<Path> files = Files.walk(world)) {
+			for (Path file : files.toList()) {
+				Path target = copy.resolve(world.relativize(file).toString());
+				if (Files.isDirectory(file)) {
+					Files.createDirectories(target);
+				} else {
+					Files.copy(file, target);
+				}
+			}
+		}
+
+		assertNull(WorldState.of(copy));
+		assertNull(WorldState.knownBranch(copy));
+		a.enable(copy, "Monde (copie)");
+		assertNotEquals(WorldState.of(world).branch, WorldState.of(copy).branch);
+	}
+
+	@Test
+	void turningSyncBackOnContinuesTheSameWorldOnline() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+
+		WorldState.unlink(world);
+		assertFalse(WorldState.isSynced(world));
+		assertEquals(branch, WorldState.knownBranch(world));
+		a.enable(world, "Monde");
+		assertEquals(branch, WorldState.of(world).branch);
+	}
+
+	@Test
+	void anInterruptedDownloadPutsTheWorldBack() throws Exception {
+		Path world = newWorld("a");
+		write(world, "region/r.0.0.mca", "new");
+		write(world, "region/r.9.9.mca", "created by the download");
+		write(world.resolve(WorldFolder.ASIDE), "region/r.0.0.mca", "old");
+		Files.write(world.resolve(WorldFolder.JOURNAL), List.of("region/r.9.9.mca"));
+
+		WorldFolder.recover(world);
+		assertEquals("old", read(world, "region/r.0.0.mca"));
+		assertEquals("level", read(world, "level.dat"));
+		assertFalse(Files.exists(world.resolve("region/r.9.9.mca")));
+		assertFalse(Files.exists(world.resolve(WorldFolder.JOURNAL)));
+		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE)));
+	}
+
+	@Test
+	void aPlaySessionIsOneCommitOnTopOfTheVersionItStartedFrom() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		String before = WorldState.of(world).commit;
+		FakeGame game = new FakeGame();
+
+		a.begin(world, game);
+		drain(a);
+		assertEquals(Sync.Live.READY, a.live());
+		assertEquals(before, remote.head(branch).getParent(0).name());
+
+		a.onSave(false);
+		assertEquals(1, game.flushes.get(), "an autosave forces the chunks to disk");
+		write(world, "region/r.0.0.mca", "first save");
+		a.onSave(true);
+		drain(a);
+		assertEquals("first save", new String(remote.readFile(branch, "region/r.0.0.mca")));
+		assertEquals(before, remote.head(branch).getParent(0).name());
+
+		write(world, "region/r.0.0.mca", "closed the world");
+		a.end();
+		drain(a);
+		assertTrue(toasted("craftsync.toast.sent"));
+		RevCommit head = remote.head(branch);
+		assertEquals(before, head.getParent(0).name());
+		assertEquals("closed the world", new String(remote.readFile(branch, "region/r.0.0.mca")));
+		assertTrue(new String(remote.readFile(branch, WorldInfo.FILE)).contains("\"open\": false"));
+		WorldState state = WorldState.of(world);
+		assertEquals(head.name(), state.commit);
+		assertNull(state.pending);
+		assertEquals(Sync.Live.OFF, a.live());
+	}
+
+	@Test
+	void playingAnOldCopyPausesUploadsInsteadOfOverwriting() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		write(worlds[1], "region/r.0.0.mca", "played on B");
+		assertTrue(b.send(worlds[1]));
+		String fromB = WorldState.of(worlds[1]).commit;
+
+		a.begin(worlds[0], new FakeGame());
+		drain(a);
+		assertEquals(Sync.Live.PAUSED, a.live());
+		assertTrue(toasted("craftsync.toast.conflict_later"));
+
+		write(worlds[0], "region/r.0.0.mca", "played on A anyway");
+		a.onSave(true);
+		a.end();
+		drain(a);
+		assertEquals(fromB, remote.head(WorldState.of(worlds[0]).branch).name());
+	}
+
+	@Test
+	void ourOwnUnconfirmedPushIsNotAnotherComputer() throws Exception {
+		WorldState state = new WorldState("worlds/monde-abcdef", "Monde");
+		state.commit = "1111111111111111111111111111111111111111";
+		state.pending = "2222222222222222222222222222222222222222";
+		state.files = new TreeMap<>();
+		assertFalse(Sync.movedElsewhere(state, ObjectId.fromString(state.pending), Map.of("level.dat", "x")));
+		assertTrue(Sync.movedElsewhere(state, ObjectId.fromString("3333333333333333333333333333333333333333"), Map.of("level.dat", "x")));
+	}
+
+	private static final class FakeGame implements Game {
+		final AtomicInteger flushes = new AtomicInteger();
+		final AtomicInteger saves = new AtomicInteger();
+
+		@Override
+		public boolean running() {
+			return true;
+		}
+
+		@Override
+		public void flushNow() {
+			flushes.incrementAndGet();
+		}
+
+		@Override
+		public void requestSave() {
+			saves.incrementAndGet();
+		}
+	}
+}

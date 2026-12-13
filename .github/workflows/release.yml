@@ -1,0 +1,129 @@
+# Push a tag like v0.2.1 (matching `version` in gradle.properties, with a "## 0.2.1" section in CHANGELOG.md)
+# to build, test and publish the jar on GitHub, Modrinth and CurseForge. Each platform is its own job, so a
+# failed one can be re-run alone.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  JAVA: 25
+  MODRINTH_PROJECT: yENpuxfu
+  MODRINTH_FABRIC_API: P7dR8mSH
+  CURSEFORGE_PROJECT: 1871055
+  USER_AGENT: vassilidev/CraftSync release workflow
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      minecraft: ${{ steps.meta.outputs.minecraft }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA }}
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Check the tag, read the changelog
+        id: meta
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version=$version in gradle.properties"; exit 1
+          fi
+          awk -v v="$version" '$0 ~ "^## " v "( |$)" { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no '## $version' section"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minecraft=$(sed -n 's/^minecraft_version=//p' gradle.properties)" >> "$GITHUB_OUTPUT"
+      - run: ./gradlew build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            build/libs/craftsync-${{ steps.meta.outputs.version }}.jar
+            notes.md
+
+  github:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "craftsync-$VERSION.jar" --repo "$GITHUB_REPOSITORY" \
+            --title "CraftSync $VERSION" --notes-file notes.md
+
+  modrinth:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - env:
+          TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          MINECRAFT: ${{ needs.build.outputs.minecraft }}
+        run: |
+          data=$(jq -n --arg project "$MODRINTH_PROJECT" --arg fabric "$MODRINTH_FABRIC_API" --arg v "$VERSION" \
+            --arg mc "$MINECRAFT" --rawfile notes notes.md '{
+              project_id: $project, name: ("CraftSync " + $v), version_number: $v, changelog: $notes,
+              game_versions: [$mc], loaders: ["fabric"], version_type: "release", featured: true,
+              dependencies: [{project_id: $fabric, dependency_type: "required"}],
+              file_parts: ["file"], primary_file: "file"
+            }')
+          id=$(curl -sS --fail-with-body -A "$USER_AGENT" -H "Authorization: $TOKEN" \
+            --form-string "data=$data" -F "file=@craftsync-$VERSION.jar" \
+            https://api.modrinth.com/v2/version | jq -r .id)
+          # Client only: the v2 API can't say "unsupported on servers", v3 can.
+          curl -sS --fail-with-body -A "$USER_AGENT" -H "Authorization: $TOKEN" -X PATCH \
+            -H "Content-Type: application/json" -d '{"environment":"client_only"}' \
+            "https://api.modrinth.com/v3/version/$id"
+          echo "Published https://modrinth.com/mod/craftsync/version/$id"
+
+  curseforge:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - env:
+          TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          MINECRAFT: ${{ needs.build.outputs.minecraft }}
+        run: |
+          api=https://minecraft.curseforge.com/api
+          curl -sS --fail-with-body -H "X-Api-Token: $TOKEN" "$api/game/version-types" > types.json
+          curl -sS --fail-with-body -H "X-Api-Token: $TOKEN" "$api/game/versions" > versions.json
+          # CurseForge wants ids for the Minecraft version, loader, Java version and environment.
+          ids=$(jq -c --slurpfile types types.json --arg mc "$MINECRAFT" --arg java "java-$JAVA" '
+            ($types[0] | map({key: (.id | tostring), value: .slug}) | from_entries) as $type
+            | [.[] | ($type[.gameVersionTypeID | tostring] // "") as $t | select(
+                ($t | startswith("minecraft-")) and .name == $mc
+                or $t == "modloader" and .slug == "fabric"
+                or $t == "java" and .slug == $java
+                or $t == "environment" and .slug == "client"
+              ) | .id]' versions.json)
+          if [ "$(jq length <<< "$ids")" != 4 ]; then
+            echo "::error::Expected 4 CurseForge game versions for Minecraft $MINECRAFT, got $ids"; exit 1
+          fi
+          metadata=$(jq -n --argjson ids "$ids" --arg v "$VERSION" --rawfile notes notes.md '{
+            displayName: ("CraftSync " + $v), changelog: $notes, changelogType: "markdown",
+            gameVersions: $ids, releaseType: "release",
+            relations: {projects: [{slug: "fabric-api", type: "requiredDependency"}]}
+          }')
+          curl -sS --fail-with-body -H "X-Api-Token: $TOKEN" \
+            --form-string "metadata=$metadata" -F "file=@craftsync-$VERSION.jar" \
+            "$api/projects/$CURSEFORGE_PROJECT/upload-file"

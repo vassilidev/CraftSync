@@ -10,9 +10,11 @@ Play on one PC, pick up on another: same map, same inventory, same everything.
 [![Minecraft 26.3](https://img.shields.io/badge/Minecraft-26.3-62B47A?style=for-the-badge)](https://www.minecraft.net/)
 [![Fabric](https://img.shields.io/badge/Fabric-0.19.5+-DBB68B?style=for-the-badge)](https://fabricmc.net/)
 [![Java 25](https://img.shields.io/badge/Java-25-E76F00?style=for-the-badge)](https://adoptium.net/)
-[![MIT](https://img.shields.io/badge/license-MIT-5865F2?style=for-the-badge)](LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-5865F2?style=for-the-badge)](LICENSE)<br>
+[![Modrinth](https://img.shields.io/badge/Modrinth-CraftSync-1BD96A?style=for-the-badge&logo=modrinth&logoColor=white)](https://modrinth.com/mod/craftsync)
+[![CurseForge](https://img.shields.io/badge/CurseForge-CraftSync-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/minecraft/mc-mods/craftsync)
 
-[**Website**](https://vassilidev.github.io/CraftSync/) · [**Download**](https://github.com/vassilidev/CraftSync/releases/latest) · [**Report a bug**](https://github.com/vassilidev/CraftSync/issues/new) · [Français](https://vassilidev.github.io/CraftSync/fr/)
+[**Website**](https://vassilidev.github.io/CraftSync/) · [**Modrinth**](https://modrinth.com/mod/craftsync) · [**CurseForge**](https://www.curseforge.com/minecraft/mc-mods/craftsync) · [**GitHub release**](https://github.com/vassilidev/CraftSync/releases/latest) · [**Report a bug**](https://github.com/vassilidev/CraftSync/issues/new) · [Français](https://vassilidev.github.io/CraftSync/fr/)
 
 </div>
 
@@ -77,7 +79,7 @@ No USB stick, no folder to copy, no git to install.
 
 You need **Minecraft 26.3**, **[Fabric Loader](https://fabricmc.net/use/installer/) 0.19.5+** and **[Fabric API](https://modrinth.com/mod/fabric-api)**.
 
-1. Download `craftsync-<version>.jar` from the [latest release](https://github.com/vassilidev/CraftSync/releases/latest) and drop it into your `mods` folder.
+1. Download CraftSync from [Modrinth](https://modrinth.com/mod/craftsync), [CurseForge](https://www.curseforge.com/minecraft/mc-mods/craftsync) or the [latest GitHub release](https://github.com/vassilidev/CraftSync/releases/latest) and drop the `.jar` into your `mods` folder. Launchers like Prism, Modrinth App or the CurseForge app can install it for you.
 2. Start the game, open **Singleplayer** and click **CraftSync**. No world yet? A cloud button sits in the top right of the **Create World** screen.
 3. The first time, the in-game guide helps you create a small GitHub app (about two minutes) and log in. Use the same Client ID on all your computers.
 
@@ -137,5 +139,7 @@ github_client_id=Ov23li...
 ## 📄 License
 
 [MIT](LICENSE). Pull requests and bug reports are welcome.
+
+Bundled: [JGit](https://github.com/eclipse-jgit/jgit) (Eclipse Distribution License 1.0) and [JavaEWAH](https://github.com/lemire/javaewah) (Apache 2.0).
 
 <sub>CraftSync is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.</sub>

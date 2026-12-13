@@ -1,6 +1,13 @@
 package io.github.vassilidev.craftsync.client;
 
+import static io.github.vassilidev.craftsync.CraftSync.LOG;
+import static io.github.vassilidev.craftsync.client.CraftSyncClient.SYNC;
+
 import com.mojang.blaze3d.Blaze3D;
+import io.github.vassilidev.craftsync.github.Account;
+import io.github.vassilidev.craftsync.sync.Sync;
+import io.github.vassilidev.craftsync.sync.WorldInfo;
+import io.github.vassilidev.craftsync.sync.WorldState;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -40,7 +47,7 @@ final class SyncScreen extends Screen {
 	final Screen parent;
 	private HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, 48, 33);
 	private @Nullable List<LevelSummary> worlds;
-	private @Nullable List<WorldSync.RemoteWorld> remote;
+	private @Nullable List<Sync.RemoteWorld> remote;
 	private @Nullable Exception remoteError;
 	private boolean loadingWorlds;
 	private boolean loadingRemote;
@@ -153,7 +160,7 @@ final class SyncScreen extends Screen {
 		} else if (remote.isEmpty()) {
 			rows.addChild(paragraph(Component.translatable("craftsync.online.empty").withStyle(ChatFormatting.GRAY), false), 3);
 		} else {
-			for (WorldSync.RemoteWorld world : remote) {
+			for (Sync.RemoteWorld world : remote) {
 				remoteRow(rows, world, here.contains(world.branch()));
 			}
 		}
@@ -167,8 +174,8 @@ final class SyncScreen extends Screen {
 	private void localRow(GridLayout.RowHelper rows, LevelSummary world, Set<String> here) {
 		Path dir = minecraft.getLevelSource().getLevelPath(world.getLevelId());
 		String name = world.getLevelName();
-		WorldSync.State state = WorldSync.isSynced(dir) ? WorldSync.state(dir) : null;
-		String branch = WorldSync.knownBranch(dir);
+		WorldState state = WorldState.isSynced(dir) ? WorldState.of(dir) : null;
+		String branch = WorldState.knownBranch(dir);
 		if (branch != null) {
 			here.add(branch);
 		}
@@ -179,7 +186,7 @@ final class SyncScreen extends Screen {
 		LinearLayout buttons = LinearLayout.horizontal().spacing(4);
 		if (state == null) {
 			buttons.addChild(button("craftsync.sync.enable", 100, b -> SyncFlows.runTask(this,
-				Component.translatable("craftsync.activity.upload", name), () -> WorldSync.enable(dir, name), () -> {
+				Component.translatable("craftsync.activity.upload", name), () -> SYNC.enable(dir, name), () -> {
 					CraftSyncClient.toast("craftsync.toast.enabled", name);
 					refresh();
 				})));
@@ -197,8 +204,8 @@ final class SyncScreen extends Screen {
 		rows.addChild(buttons);
 	}
 
-	private void remoteRow(GridLayout.RowHelper rows, WorldSync.RemoteWorld world, boolean here) {
-		WorldSync.Info info = world.info();
+	private void remoteRow(GridLayout.RowHelper rows, Sync.RemoteWorld world, boolean here) {
+		WorldInfo info = world.info();
 		rows.addChild(ImageWidget.sprite(16, 16, CraftSyncClient.CLOUD));
 		rows.addChild(nameAndStatus(info.name(), here
 			? Component.translatable("craftsync.status.here")
@@ -234,7 +241,7 @@ final class SyncScreen extends Screen {
 				rebuildIfShown();
 			}, minecraft);
 		} catch (Exception e) {
-			CraftSyncClient.LOGGER.warn("Could not list worlds", e);
+			LOG.warn("Could not list worlds", e);
 			worlds = List.of();
 		}
 	}
@@ -244,16 +251,16 @@ final class SyncScreen extends Screen {
 			return;
 		}
 		loadingRemote = true;
-		WorldSync.IO.execute(() -> {
+		SYNC.execute(() -> {
 			try {
-				List<WorldSync.RemoteWorld> list = WorldSync.remoteWorlds();
+				List<Sync.RemoteWorld> list = SYNC.remoteWorlds();
 				minecraft.execute(() -> {
 					remote = list;
 					loadingRemote = false;
 					rebuildIfShown();
 				});
 			} catch (Exception e) {
-				CraftSyncClient.LOGGER.warn("Could not list the worlds on GitHub", e);
+				LOG.warn("Could not list the worlds on GitHub", e);
 				minecraft.execute(() -> {
 					remoteError = e;
 					loadingRemote = false;
@@ -278,7 +285,7 @@ final class SyncScreen extends Screen {
 			.addMessage(Component.translatable("craftsync.stop.message"))
 			.addButton(Component.translatable("craftsync.stop"), p -> {
 				try {
-					WorldSync.unlink(dir);
+					WorldState.unlink(dir);
 					refresh();
 				} catch (IOException e) {
 					SyncFlows.showError(this, e, () -> confirmStop(name, dir));
@@ -302,7 +309,7 @@ final class SyncScreen extends Screen {
 		try {
 			Account.logout();
 		} catch (IOException e) {
-			CraftSyncClient.LOGGER.warn("Logout failed", e);
+			LOG.warn("Logout failed", e);
 		}
 		rebuildWidgets();
 	}
