@@ -114,9 +114,10 @@ public class ScreenshotTour implements FabricClientGameTest {
 		context.waitTicks(5);
 	}
 
-	/** Parks the cursor in a corner first, so no tooltip covers the screen. */
+	/** Parks the cursor in a corner and clears the toasts first, so nothing covers the screen. */
 	private static Path shot(ClientGameTestContext context, String name) {
 		context.getInput().setCursorPos(1919, 1079);
+		context.runOnClient(mc -> mc.gui.toastManager().clear());
 		context.waitTick();
 		return context.takeScreenshot(name);
 	}
