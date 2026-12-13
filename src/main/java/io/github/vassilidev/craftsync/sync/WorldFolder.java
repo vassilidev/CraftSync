@@ -5,6 +5,8 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileVisitResult;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -21,6 +23,7 @@ import java.util.stream.Stream;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
+import org.jspecify.annotations.Nullable;
 
 /** Everything that reads or rewrites a world folder on disk. */
 public final class WorldFolder {
@@ -141,7 +144,7 @@ public final class WorldFolder {
 		Files.write(world.resolve(JOURNAL), todo.stream().filter(path -> !Files.exists(world.resolve(path))).toList());
 		try {
 			for (String path : Stream.concat(todo.stream(), gone.stream()).toList()) {
-				Path current = world.resolve(path);
+				Path current = require(world, path);
 				if (Files.exists(current)) {
 					Path keep = aside.resolve(path);
 					Files.createDirectories(keep.getParent());
@@ -149,7 +152,7 @@ public final class WorldFolder {
 				}
 			}
 			for (String path : todo) {
-				Path target = world.resolve(path);
+				Path target = require(world, path);
 				Files.createDirectories(target.getParent());
 				Files.move(downloaded.resolve(path), target);
 			}
@@ -171,20 +174,54 @@ public final class WorldFolder {
 			return;
 		}
 		LOG.warn("Restoring {} after an interrupted download", world);
+		// Any world can hold these files, a downloaded map included: nothing they name may lead outside of it.
 		for (String created : Files.readAllLines(journal)) {
-			Files.deleteIfExists(world.resolve(created));
+			Path file = inside(world, created);
+			if (file != null) {
+				Files.deleteIfExists(file);
+			}
 		}
-		if (Files.exists(aside)) {
+		if (Files.isDirectory(aside, LinkOption.NOFOLLOW_LINKS)) {
 			try (Stream<Path> files = Files.walk(aside)) {
-				for (Path file : files.filter(Files::isRegularFile).toList()) {
-					Path target = world.resolve(aside.relativize(file).toString());
-					Files.createDirectories(target.getParent());
-					Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+				for (Path file : files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)).toList()) {
+					Path target = inside(world, aside.relativize(file).toString());
+					if (target != null) {
+						Files.createDirectories(target.getParent());
+						Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+					}
 				}
 			}
 		}
 		Files.delete(journal);
 		deleteTree(aside);
+	}
+
+	/** {@code path} in the world, or null when it leads outside: "..", an absolute path, or a folder that is a link. */
+	static @Nullable Path inside(Path world, String path) {
+		Path root = world.toAbsolutePath().normalize();
+		Path target;
+		try {
+			target = root.resolve(path).normalize();
+		} catch (InvalidPathException e) {
+			return null;
+		}
+		if (!target.startsWith(root) || target.equals(root)) {
+			return null;
+		}
+		for (Path dir = target.getParent(); !dir.equals(root); dir = dir.getParent()) {
+			if (Files.isSymbolicLink(dir)) {
+				return null;
+			}
+		}
+		return target;
+	}
+
+	private static Path require(Path world, String path) throws IOException {
+		Path target = inside(world, path);
+		if (target == null) {
+			throw new IOException("Refusing to write " + path + " outside " + world);
+		}
+		return target;
 	}
 
 	static void deleteTree(Path dir) throws IOException {

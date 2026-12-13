@@ -35,7 +35,10 @@ public final class Account {
 	private static final String REPO_NAME = "craftsync-worlds";
 
 	// Outside the game folder: modpack exports often include config/, and the token opens every repository of the account.
-	private static final Path FILE = Path.of(System.getProperty("user.home"), ".craftsync", "account.json");
+	// A Flatpak launcher can only write under XDG_DATA_HOME, which it sets.
+	private static final Path FILE = (System.getenv("XDG_DATA_HOME") != null
+		? Path.of(System.getenv("XDG_DATA_HOME"), "craftsync")
+		: Path.of(System.getProperty("user.home"), ".craftsync")).resolve("account.json");
 	private static final Path OLD_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
 	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();

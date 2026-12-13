@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3 - 2026-12-13
+
+- **Security**: opening a world, even a map downloaded from the internet, could make CraftSync delete or write files outside of it. Everything it restores now stays inside the world folder
+- Shared a modpack with CraftSync 0.2.1 or earlier? Its `config/craftsync.json` held your login: revoke CraftSync in your GitHub settings, under Applications, then log in again
+- Linux launchers that set `XDG_DATA_HOME` (Flatpak) keep your login in `$XDG_DATA_HOME/craftsync`
+- A file name Windows can't use, in a world made on a Mac or Linux, is now explained as such instead of warning about your GitHub account
+- A lost upload reply followed by an offline save no longer ends in a false "changed elsewhere"
+- A repository can no longer put CraftSync's own state files into a world, and an unrelated error never logs you out
+
 ## 0.2.2 - 2026-12-13
 
 - Your GitHub login now lives in a `.craftsync` folder in your user folder, readable by your account only, instead of the game's `config` folder: sharing a modpack can no longer share it. It moves there by itself

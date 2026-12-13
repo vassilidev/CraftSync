@@ -200,6 +200,25 @@ class SyncTest {
 	}
 
 	@Test
+	void aTrappedWorldCannotReachOutsideItself() throws Exception {
+		// A downloaded map can ship its own "interrupted download": every world goes through recover when opened.
+		Path world = newWorld("a");
+		Path victim = tmp.resolve("victim.dat");
+		Files.writeString(victim, "keep me");
+		Path mods = Files.createDirectories(tmp.resolve("mods"));
+		Files.createSymbolicLink(world.resolve("link"), mods);
+		write(world.resolve(WorldFolder.ASIDE), "link/evil.jar", "evil");
+		Files.write(world.resolve(WorldFolder.JOURNAL), List.of("../../victim.dat", victim.toString()));
+
+		WorldFolder.recover(world);
+		assertTrue(Files.exists(victim));
+		assertFalse(Files.exists(mods.resolve("evil.jar")));
+		assertFalse(Files.exists(world.resolve(WorldFolder.JOURNAL)));
+		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE)));
+		assertEquals("level", read(world, "level.dat"));
+	}
+
+	@Test
 	void aPlaySessionIsOneCommitOnTopOfTheVersionItStartedFrom() throws Exception {
 		Sync a = pc("a");
 		Path world = newWorld("a");
@@ -306,6 +325,60 @@ class SyncTest {
 		assertEquals("level", new String(remote.readFile(branch, "level.dat")));
 		assertEquals("played meanwhile", new String(remote.readFile(branch, "region/r.0.0.mca")));
 		assertTrue(toasted("craftsync.toast.sent"));
+	}
+
+	@Test
+	void aLostReplyThenAnOfflineSaveIsStillNotAConflict() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		a.begin(world, new FakeGame());
+		drain(a);
+		// A snapshot reached the repository but its reply was lost: the session only knows it as pending.
+		ObjectId landed = commitOnRemote(branch, Map.of("level.dat", "level", "region/r.0.0.mca", "landed"));
+		a.liveState().pending = landed.name();
+
+		// The next save fails before reaching the repository.
+		remote.offline = true;
+		write(world, "region/r.0.0.mca", "offline save");
+		a.onSave(true);
+		drain(a);
+		assertEquals(landed.name(), a.liveState().pending, "still remembered as ours");
+
+		remote.offline = false;
+		write(world, "region/r.0.0.mca", "back online");
+		a.sendNow();
+		a.onSave(true);
+		drain(a);
+		assertEquals(Sync.Live.READY, a.live());
+		assertEquals("back online", new String(remote.readFile(branch, "region/r.0.0.mca")));
+	}
+
+	@Test
+	void pathsAreCheckedForTheSystemThatWritesThem() throws Exception {
+		GitStore.checkPath("region/r.0.0.mca", true);
+		GitStore.checkPath("..\\..\\mods\\x.jar", false);
+		assertEquals("craftsync.error.unsafe_path", assertThrows(SyncException.class, () -> GitStore.checkPath("../x.jar", false)).text.key());
+		assertEquals("craftsync.error.unsafe_path", assertThrows(SyncException.class, () -> GitStore.checkPath("..\\..\\mods\\x.jar", true)).text.key());
+		assertEquals("craftsync.error.windows_name", assertThrows(SyncException.class, () -> GitStore.checkPath("data/a:b.dat", true)).text.key());
+		assertEquals("craftsync.error.windows_name", assertThrows(SyncException.class, () -> GitStore.checkPath("data/aux.dat", true)).text.key());
+	}
+
+	private ObjectId commitOnRemote(String branch, Map<String, String> files) throws Exception {
+		try (Repository repo = new FileRepositoryBuilder().setGitDir(tmp.resolve("remote.git").toFile()).build();
+			ObjectInserter ins = repo.newObjectInserter()) {
+			Map<String, ObjectId> tree = new TreeMap<>();
+			for (Map.Entry<String, String> e : files.entrySet()) {
+				tree.put(e.getKey(), ins.insert(Constants.OBJ_BLOB, e.getValue().getBytes()));
+			}
+			ObjectId commit = GitStore.insertCommit(ins, GitStore.writeTree(ins, tree), remote.head(branch), "landed");
+			ins.flush();
+			RefUpdate ref = repo.updateRef(Constants.R_HEADS + branch);
+			ref.setNewObjectId(commit);
+			ref.forceUpdate();
+			return commit;
+		}
 	}
 
 	@Test

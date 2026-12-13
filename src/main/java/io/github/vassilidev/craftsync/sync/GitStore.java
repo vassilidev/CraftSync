@@ -185,24 +185,48 @@ final class GitStore {
 	 */
 	Map<String, ObjectId> readTree(ObjectId commit) throws Exception {
 		Map<String, ObjectId> files = new TreeMap<>();
-		ObjectChecker checker = new ObjectChecker().setSafeForWindows(SystemReader.getInstance().isWindows());
+		boolean windows = SystemReader.getInstance().isWindows();
 		try (RevWalk revs = new RevWalk(repo()); TreeWalk walk = new TreeWalk(repo())) {
 			walk.addTree(revs.parseCommit(commit).getTree());
 			walk.setRecursive(true);
 			while (walk.next()) {
 				String path = walk.getPathString();
 				try {
-					checker.checkPath(path);
-				} catch (CorruptObjectException e) {
-					LOG.warn("Refusing version {}: unsafe path {}", commit.name(), path, e);
-					throw new SyncException(new Message("craftsync.error.unsafe_path"), SyncException.Next.BACK);
+					checkPath(path, windows);
+				} catch (SyncException e) {
+					LOG.warn("Refusing version {}: path {}", commit.name(), path);
+					throw e;
 				}
-				if (!path.equals(WorldInfo.FILE)) {
+				// Never the sync state, journal or info file: a repository must not be able to plant them in a world.
+				if (!WorldFolder.excluded(path)) {
 					files.put(path, walk.getObjectId(0));
 				}
 			}
 		}
 		return files;
+	}
+
+	/** Refuses a path that could leave the world folder, and one this system can't write. */
+	static void checkPath(String path, boolean windows) throws SyncException {
+		SyncException unsafe = new SyncException(new Message("craftsync.error.unsafe_path"), SyncException.Next.BACK);
+		try {
+			new ObjectChecker().checkPath(path);
+		} catch (CorruptObjectException e) {
+			throw unsafe;
+		}
+		if (!windows) {
+			return;
+		}
+		// A folder separator on Windows: "..\..\mods\x.jar" leaves the world.
+		if (path.contains("\\")) {
+			throw unsafe;
+		}
+		try {
+			new ObjectChecker().setSafeForWindows(true).checkPath(path);
+		} catch (CorruptObjectException e) {
+			// ":", "aux" or a final dot are fine on Mac and Linux: a file from there, not an attack.
+			throw new SyncException(new Message("craftsync.error.windows_name", path), SyncException.Next.BACK);
+		}
 	}
 
 	@Nullable WorldInfo readInfo(RevCommit commit) throws Exception {
@@ -269,8 +293,8 @@ final class GitStore {
 			return call.call();
 		} catch (TransportException e) {
 			String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
-			// A proxy asking for its own password says nothing about the GitHub token.
-			if ((message.contains("not authorized") || message.contains("authentication")) && !message.contains("proxy")) {
+			// Only GitHub's own 401 ("not authorized") means the token is gone: other failures must not log the player out.
+			if (message.contains("not authorized") && !message.contains("proxy")) {
 				throw storage.refused();
 			}
 			throw e;

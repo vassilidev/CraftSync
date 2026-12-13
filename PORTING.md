@@ -41,12 +41,10 @@ Check the whole loop once: log in, sync a world, play, close, then on a second g
 New screenshots for the website and the mod pages, once the screens changed:
 
 ```bash
-cp ~/.minecraft/config/craftsync*.* build/run/clientGameTest/config/   # a logged-in account
-./gradlew runClientGameTest                     # English, in build/run/clientGameTest/screenshots
-TOUR_LANG=fr_fr ./gradlew runClientGameTest      # French
+./gradlew runClientGameTest   # needs a CraftSync login on this computer and cwebp (brew install webp)
 ```
 
-The tour uploads a few demo worlds to that account: delete their `worlds/…` branches afterwards.
+It plays every screen in English then French, writes the pictures into `docs/img/shots`, and deletes the demo worlds it put online.
 
 ## 4. Release
 

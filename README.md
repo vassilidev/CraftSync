@@ -76,7 +76,7 @@ No Realms subscription, no server, no USB stick, no git to install.
 **🔐 Private**
 - Worlds live in a private `craftsync-worlds` repository on **your** account
 - The mod creates it on first login
-- Your login token stays on your computer, in `~/.craftsync/`, readable by your account only and never in the game folder: sharing your modpack doesn't share it
+- Your login token stays on your computer, in `~/.craftsync/` (`$XDG_DATA_HOME/craftsync/` on Linux when set), readable by your account only and never in the game folder: sharing your modpack doesn't share it
 - GitHub can't limit this kind of app to one repository: the mod only touches `craftsync-worlds`, and you can revoke it anytime in your GitHub settings, under Applications
 
 </td>

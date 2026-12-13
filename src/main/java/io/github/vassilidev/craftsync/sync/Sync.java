@@ -413,6 +413,15 @@ public final class Sync {
 				throw new SyncException(new Message("craftsync.error.file_too_big", e.getKey()), SyncException.Next.BACK);
 			}
 		}
+		if (s.state.pending != null) {
+			// An earlier push may have landed with its reply lost: then the repository holds our own snapshot, to push over.
+			// Checked before pending is replaced, so a push that then fails offline can't make us forget it.
+			ObjectId head = git.remoteHead(s.state.branch);
+			if (head != null && head.name().equals(s.state.pending)) {
+				// Fetched in case the local cache dropped it since: the next push moved the local branch.
+				s.last = git.fetch(s.state.branch, head);
+			}
+		}
 		Activity.set(new Message("craftsync.activity.prepare", s.state.name));
 		long start = System.currentTimeMillis();
 		try {
@@ -449,23 +458,12 @@ public final class Sync {
 			long bytes = changed.stream().mapToLong(path -> scan.containsKey(path) ? scan.get(path)[0] : 0).sum();
 			LOG.info("Upload of {}: {} files ({}), prepared in {} ms", s.state.name, changed.size(), mb(bytes), System.currentTimeMillis() - start);
 
-			String unconfirmed = s.state.pending;
 			s.state.pending = commit.name();
 			s.state.save(s.world);
 			// Every save of a session replaces the previous one: one commit per session keeps the repository small.
 			if (!git.push(s.state.branch, commit, s.last)) {
-				// The repository may have taken our previous push even though its reply got lost. Then the remote is our own
-				// snapshot, and this newer full snapshot can safely go on top of it.
-				ObjectId head = unconfirmed == null ? null : git.remoteHead(s.state.branch);
-				boolean ours = head != null && head.name().equals(unconfirmed);
-				if (ours) {
-					// Remembered before pushing again: if this push's reply is lost too, the next lease still matches.
-					s.last = head;
-				}
-				if (!ours || !git.push(s.state.branch, commit, head)) {
-					LOG.info("Upload of {} refused: the repository has a version from another computer", s.state.name);
-					return false;
-				}
+				LOG.info("Upload of {} refused: the repository has a version from another computer", s.state.name);
+				return false;
 			}
 			s.last = commit;
 			s.manifest = manifest;

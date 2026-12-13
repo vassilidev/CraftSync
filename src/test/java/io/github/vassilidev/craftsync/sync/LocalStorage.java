@@ -16,6 +16,7 @@ import org.jspecify.annotations.Nullable;
 /** A bare repository on disk standing in for GitHub. */
 final class LocalStorage implements Storage {
 	private final Path dir;
+	volatile boolean offline;
 
 	LocalStorage(Path dir) throws Exception {
 		this.dir = dir;
@@ -29,7 +30,7 @@ final class LocalStorage implements Storage {
 
 	@Override
 	public String url() {
-		return dir.toUri().toString();
+		return (offline ? dir.resolveSibling("unreachable.git") : dir).toUri().toString();
 	}
 
 	@Override
