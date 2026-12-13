@@ -16,6 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -34,9 +35,11 @@ public final class WorldFolder {
 
 	static boolean excluded(String path) {
 		String name = path.substring(path.lastIndexOf('/') + 1);
-		return path.equals("session.lock")
-			|| path.equals(WorldInfo.FILE)
-			|| path.startsWith(WorldState.FILE)
+		// Lower-cased: on Mac and Windows CRAFTSYNC.LOCAL.JSON is the same file as craftsync.local.json.
+		String lower = path.toLowerCase(Locale.ROOT);
+		return lower.equals("session.lock")
+			|| lower.equals(WorldInfo.FILE)
+			|| lower.startsWith(WorldState.FILE)
 			|| name.startsWith("DistantHorizons")
 			|| name.equals(".DS_Store");
 	}

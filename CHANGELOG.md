@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4 - 2026-12-13
+
+- On Mac and Windows, a repository could still put CraftSync's own state file in a world by writing its name in capitals: names are now compared whatever their case
+- An empty or relative `XDG_DATA_HOME` is ignored, as the XDG spec says: the login no longer lands in the game folder
+
 ## 0.2.3 - 2026-12-13
 
 - **Security**: opening a world, even a map downloaded from the internet, could make CraftSync delete or write files outside of it. Everything it restores now stays inside the world folder

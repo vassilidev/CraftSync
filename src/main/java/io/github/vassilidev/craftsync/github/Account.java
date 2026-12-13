@@ -21,6 +21,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -35,10 +36,7 @@ public final class Account {
 	private static final String REPO_NAME = "craftsync-worlds";
 
 	// Outside the game folder: modpack exports often include config/, and the token opens every repository of the account.
-	// A Flatpak launcher can only write under XDG_DATA_HOME, which it sets.
-	private static final Path FILE = (System.getenv("XDG_DATA_HOME") != null
-		? Path.of(System.getenv("XDG_DATA_HOME"), "craftsync")
-		: Path.of(System.getProperty("user.home"), ".craftsync")).resolve("account.json");
+	private static final Path FILE = dataDir().resolve("account.json");
 	private static final Path OLD_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
 	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -336,6 +334,19 @@ public final class Account {
 		} catch (RuntimeException e) {
 			return null;
 		}
+	}
+
+	/** A Flatpak launcher can only write under XDG_DATA_HOME, which it sets. Empty or relative, the spec says to ignore it: it would point into the game folder. */
+	static Path dataDir() {
+		String xdg = System.getenv("XDG_DATA_HOME");
+		try {
+			if (xdg != null && !xdg.isEmpty() && Path.of(xdg).isAbsolute()) {
+				return Path.of(xdg, "craftsync");
+			}
+		} catch (InvalidPathException e) {
+			LOG.warn("Ignoring XDG_DATA_HOME {}", xdg);
+		}
+		return Path.of(System.getProperty("user.home"), ".craftsync");
 	}
 
 	private static void save(Saved saved) throws IOException {

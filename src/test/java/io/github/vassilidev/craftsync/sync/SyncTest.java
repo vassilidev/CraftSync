@@ -306,6 +306,15 @@ class SyncTest {
 	}
 
 	@Test
+	void ourOwnFilesAreSkippedWhateverTheirCase() {
+		// Mac and Windows treat these as the very files CraftSync keeps in the world.
+		assertTrue(WorldFolder.excluded("CRAFTSYNC.LOCAL.JSON.OFF"));
+		assertTrue(WorldFolder.excluded("Craftsync.Json"));
+		assertTrue(WorldFolder.excluded("Session.Lock"));
+		assertFalse(WorldFolder.excluded("region/craftsync.json"));
+	}
+
+	@Test
 	void turningSyncOnMidGameOnlyCopiesWhatTheGameWroteSince() throws Exception {
 		Sync a = pc("a");
 		Path world = newWorld("a");
