@@ -6,12 +6,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.eclipse.jgit.lib.ObjectId;
 import org.jspecify.annotations.Nullable;
 
@@ -20,10 +22,14 @@ public final class WorldState {
 	static final String FILE = "craftsync.local.json";
 	private static final String PAUSED = FILE + ".off";
 	private static final String BRANCH_PREFIX = "worlds/";
+	// The only names create() has ever made: a state can come with a downloaded map, and a branch name is a path in the cache.
+	private static final Pattern BRANCH = Pattern.compile("worlds/[a-z0-9-]+-[0-9a-f]{6}");
 	// Marks a world synced before 0.2.5 by an account whose id is unknown, but not this one.
 	private static final String OTHER = "other";
 	// Who is logged in, set by Sync: there is one account per game.
 	static volatile Supplier<@Nullable String> account = () -> null;
+	// Branches this game folder wrote a state for, set by Sync: a map can't write there, so a state it ships can't pass for one.
+	static volatile @Nullable Path known;
 
 	String branch;
 	String name;
@@ -65,7 +71,7 @@ public final class WorldState {
 	}
 
 	static boolean isBranch(String branch) {
-		return branch.startsWith(BRANCH_PREFIX);
+		return BRANCH.matcher(branch).matches();
 	}
 
 	/**
@@ -89,12 +95,13 @@ public final class WorldState {
 	}
 
 	/**
-	 * Called once the repository's {@code head} for the world is known. A state written before 0.2.5 names no account:
-	 * if it was uploaded but this repository doesn't have its branch, it came from someone else's, and is marked so that
-	 * it reads as not synced. Returns false then.
+	 * Called once the repository's {@code head} for the world is known. A state this game folder didn't write (shipped with a
+	 * downloaded map, whatever account it names, or written before 0.2.8) is only trusted if this repository has its
+	 * branch. Otherwise it came from someone else's, and is marked so that it reads as not synced. Returns false then.
 	 */
 	static boolean claim(Path world, WorldState state, @Nullable ObjectId head) throws IOException {
-		if (state.accountId != null || head != null || state.commit == null) {
+		if (head != null || isKnown(state.branch)) {
+			remember(state.branch);
 			return true;
 		}
 		state.accountId = OTHER;
@@ -133,13 +140,32 @@ public final class WorldState {
 			accountId = account.get();
 		}
 		Path tmp = world.resolve(FILE + ".tmp");
+		// Deletes a link a map could ship there, which the write would follow.
+		Files.deleteIfExists(tmp);
 		Files.writeString(tmp, Json.GSON.toJson(this));
 		Files.move(tmp, world.resolve(FILE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		if (!OTHER.equals(accountId)) {
+			remember(branch);
+		}
+	}
+
+	private static boolean isKnown(String branch) throws IOException {
+		Path file = known;
+		return file != null && Files.exists(file) && Files.readAllLines(file).contains(branch);
+	}
+
+	private static void remember(String branch) throws IOException {
+		Path file = known;
+		if (file != null && !isKnown(branch)) {
+			Files.createDirectories(file.getParent());
+			Files.writeString(file, branch + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+		}
 	}
 
 	private static @Nullable WorldState read(Path file) {
 		try {
-			return Files.exists(file) ? Json.GSON.fromJson(Files.readString(file), WorldState.class) : null;
+			WorldState state = Files.exists(file) ? Json.GSON.fromJson(Files.readString(file), WorldState.class) : null;
+			return state != null && state.branch != null && isBranch(state.branch) ? state : null;
 		} catch (IOException | RuntimeException e) {
 			LOG.warn("Unreadable sync state {}", file, e);
 			return null;

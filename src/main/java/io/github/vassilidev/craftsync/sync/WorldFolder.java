@@ -144,6 +144,8 @@ public final class WorldFolder {
 	static void swapIn(Path world, Path downloaded, List<String> todo, List<String> gone) throws IOException {
 		recover(world);
 		Path aside = world.resolve(ASIDE);
+		// recover() leaves a dangling link a map could ship as journal: the write would create its target.
+		Files.deleteIfExists(world.resolve(JOURNAL));
 		Files.write(world.resolve(JOURNAL), todo.stream().filter(path -> !Files.exists(world.resolve(path))).toList());
 		try {
 			for (String path : Stream.concat(todo.stream(), gone.stream()).toList()) {

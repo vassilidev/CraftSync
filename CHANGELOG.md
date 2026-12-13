@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8 - 2026-12-13
+
+- **Security**: a map downloaded from the internet could pass for one of your synced worlds, even by naming your account, and go into your repository. CraftSync now only trusts the worlds this game synced itself, or ones your repository already has
+- **Security**: such a map could also overwrite a file outside of it through a link, or create one through a made-up branch name. Links are now removed, and only branch names CraftSync makes are accepted
+- A world turned on offline, with a login from before 0.2.5, no longer reads as another account's world later
+- A crash while saving your login no longer logs you out
+- A world turned on before this version but never uploaded, or whose copy online was deleted, asks to be turned on again
+
 ## 0.2.7 - 2026-12-13
 
 - Opening a world synced before 0.2.5 by someone else's account no longer hangs on "Checking": it opens as a world that isn't synced, and a message says why. Upload and Download on it show that message too

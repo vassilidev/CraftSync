@@ -75,6 +75,7 @@ public final class Sync {
 		this.git = new GitStore(home, storage);
 		this.machine = new Machine(home);
 		WorldState.account = storage::accountId;
+		WorldState.known = home.resolve("known-worlds");
 	}
 
 	/** Runs a task on the sync thread, after every task queued before it. */

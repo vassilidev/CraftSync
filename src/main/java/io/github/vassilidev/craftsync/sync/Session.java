@@ -56,6 +56,8 @@ final class Session {
 			// Checked again now that the account id is surely known: the world may have opened before it was.
 			if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
 				LOG.info("{} is synced by another GitHub account: not synced here", state.name);
+				// The world may already be closing, with its last upload queued behind this.
+				broken = true;
 				sync.drop(this);
 				return;
 			}

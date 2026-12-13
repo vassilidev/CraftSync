@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
@@ -408,12 +409,15 @@ public final class Account {
 
 	private static void save(Saved saved) throws IOException {
 		Files.createDirectories(FILE.getParent());
-		Files.deleteIfExists(FILE);
+		// Written aside then renamed: a crash halfway never leaves the player logged out.
+		Path tmp = FILE.resolveSibling(FILE.getFileName() + ".tmp");
+		Files.deleteIfExists(tmp);
 		if (FILE.getFileSystem().supportedFileAttributeViews().contains("posix")) {
 			// Created readable by this account only before the token goes in.
-			Files.createFile(FILE, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+			Files.createFile(tmp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
 		}
-		Files.writeString(FILE, GSON.toJson(saved));
+		Files.writeString(tmp, GSON.toJson(saved));
+		Files.move(tmp, FILE, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 	}
 
 	private static @Nullable Saved load() {

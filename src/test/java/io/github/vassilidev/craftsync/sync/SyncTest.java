@@ -272,16 +272,18 @@ class SyncTest {
 
 	@Test
 	void aWorldSyncedBeforeAccountIdsByAnotherAccountIsLeftOut() throws Exception {
+		// A friend's world, synced from their game: uploaded, but to their repository, so this one doesn't have its branch.
+		Sync friend = pc("friend");
+		Path theirs = tmp.resolve("a-saves").resolve("Ami");
+		write(theirs, "level.dat", "ami");
+		friend.enable(theirs, "Ami");
+		deleteRemoteBranch(WorldState.of(theirs).branch);
+		forgetAccount(theirs);
+
 		Sync a = pc("a");
 		Path mine = newWorld("a");
 		a.enable(mine, "Monde");
-		// A friend's world: uploaded, but to their repository, so this one doesn't have its branch.
-		Path theirs = mine.resolveSibling("Ami");
-		write(theirs, "level.dat", "ami");
-		a.enable(theirs, "Ami");
-		deleteRemoteBranch(WorldState.of(theirs).branch);
 		forgetAccount(mine);
-		forgetAccount(theirs);
 
 		SyncException other = assertThrows(SyncException.class, () -> a.check(theirs));
 		assertEquals("craftsync.error.other_account", other.text.key());
@@ -361,6 +363,48 @@ class SyncTest {
 		assertFalse(Files.exists(world.resolve(WorldFolder.JOURNAL)));
 		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE)));
 		assertEquals("level", read(world, "level.dat"));
+	}
+
+	@Test
+	void aDownloadedMapCannotPassForASyncedWorld() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		Path jar = tmp.resolve("fabric-api.jar");
+		Files.writeString(jar, "jar");
+		// Its own state, never uploaded and naming no account, with links where the state and the journal are written.
+		Files.writeString(world.resolve(WorldState.FILE), "{\"branch\":\"worlds/map-abcdef\",\"name\":\"Map\"}");
+		Files.createSymbolicLink(world.resolve(WorldState.FILE + ".tmp"), jar);
+		Path created = tmp.resolve("created.jar");
+		Files.createSymbolicLink(world.resolve(WorldFolder.JOURNAL), created);
+
+		assertThrows(SyncException.class, () -> a.check(world));
+		assertNull(WorldState.of(world));
+		assertEquals("jar", read(tmp, "fabric-api.jar"));
+
+		write(tmp, "download/new.dat", "new");
+		WorldFolder.swapIn(world, tmp.resolve("download"), List.of("new.dat"), List.of());
+		assertFalse(Files.exists(created, LinkOption.NOFOLLOW_LINKS));
+		assertEquals("new", read(world, "new.dat"));
+
+		// Even naming this account, a state this game folder didn't write is only trusted if the repository has its branch.
+		Files.writeString(world.resolve(WorldState.FILE), "{\"branch\":\"worlds/map-abcdef\",\"name\":\"Map\",\"accountId\":\"1\"}");
+		assertThrows(SyncException.class, () -> a.check(world));
+		assertNull(WorldState.of(world));
+
+		Files.writeString(world.resolve(WorldState.FILE), "{\"branch\":\"worlds/../../../mods/broken.jar\",\"name\":\"Map\"}");
+		assertNull(WorldState.of(world));
+	}
+
+	@Test
+	void aWorldTurnedOnBeforeTheAccountIdIsKnownStaysSynced() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		// Turned on from the pause menu, offline, with a login saved before 0.2.5: the state names no account.
+		remote.accountId = null;
+		WorldState.create("Monde").save(world);
+		remote.accountId = "1";
+		assertEquals(Sync.Plan.PLAY, a.check(world).plan());
+		assertNotNull(WorldState.of(world));
 	}
 
 	@Test
