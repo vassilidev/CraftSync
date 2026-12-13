@@ -45,7 +45,8 @@ public final class Account {
 		.followRedirects(HttpClient.Redirect.NORMAL)
 		.build();
 
-	private record Saved(String token, String login) {}
+	// The id stays when the account is renamed; logins saved before 0.2.5 get it from refresh().
+	private record Saved(String token, String login, @Nullable Long id) {}
 
 	public record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
 
@@ -59,9 +60,9 @@ public final class Account {
 		}
 
 		@Override
-		public @Nullable String owner() {
+		public @Nullable String accountId() {
 			Saved saved = current;
-			return saved == null ? null : saved.login();
+			return saved == null || saved.id() == null ? null : saved.id().toString();
 		}
 
 		@Override
@@ -185,12 +186,31 @@ public final class Account {
 			}
 		}
 
-		String login = api(token, "GET", "/user", null).get("login").getAsString();
+		JsonObject user = api(token, "GET", "/user", null);
+		String login = user.get("login").getAsString();
 		ensureRepo(token, login);
-		Saved saved = new Saved(token, login);
+		Saved saved = new Saved(token, login, user.get("id").getAsLong());
 		save(saved);
 		current = saved;
 		return true;
+	}
+
+	/** Run once at startup, off the game thread: picks up a renamed account, and the id of a login saved before 0.2.5. */
+	public static void refresh() {
+		Saved saved = current;
+		if (saved == null) {
+			return;
+		}
+		try {
+			JsonObject user = api(saved.token(), "GET", "/user", null);
+			Saved now = new Saved(saved.token(), user.get("login").getAsString(), user.get("id").getAsLong());
+			if (!now.equals(saved) && current == saved) {
+				save(now);
+				current = now;
+			}
+		} catch (IOException | RuntimeException e) {
+			LOG.info("GitHub account not refreshed, tried again at next start: {}", e.toString());
+		}
 	}
 
 	public static void logout() throws IOException {

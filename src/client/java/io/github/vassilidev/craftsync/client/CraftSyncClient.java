@@ -31,6 +31,7 @@ public class CraftSyncClient implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
+		SYNC.execute(Account::refresh);
 		ServerLifecycleEvents.SERVER_STARTED.register(server -> SYNC.begin(worldPath(server), game(server)));
 		ServerLifecycleEvents.AFTER_SAVE.register((server, flush, force) -> SYNC.onSave(flush));
 		ServerLifecycleEvents.SERVER_STOPPED.register(server -> SYNC.end());

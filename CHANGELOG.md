@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5 - 2026-12-13
+
+- Worlds are tied to your GitHub account's id, not its name: renaming the account no longer makes them look unsynced. A login from an older version picks up the id at the next game start
+
 ## 0.2.4 - 2026-12-13
 
 - On Mac and Windows, a repository could still put CraftSync's own state file in a world by writing its name in capitals: names are now compared whatever their case

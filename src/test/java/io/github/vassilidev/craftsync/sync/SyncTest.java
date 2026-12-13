@@ -179,13 +179,13 @@ class SyncTest {
 		String branch = WorldState.of(world).branch;
 
 		// The folder, zipped and sent to a friend: their game must not sync it to their account.
-		remote.owner = "friend";
+		remote.accountId = "2";
 		assertNull(WorldState.of(world));
 		a.enable(world, "Monde");
 		assertNotEquals(branch, WorldState.of(world).branch);
 
 		// Back with the first account, the friend's world stays theirs, even with sync stopped.
-		remote.owner = "me";
+		remote.accountId = "1";
 		assertNull(WorldState.of(world));
 		WorldState.unlink(world);
 		assertFalse(WorldState.resumable(world));

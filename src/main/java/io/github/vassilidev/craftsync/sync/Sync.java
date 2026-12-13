@@ -74,7 +74,7 @@ public final class Sync {
 		this.notify = notify;
 		this.git = new GitStore(home, storage);
 		this.machine = new Machine(home);
-		WorldState.account = storage::owner;
+		WorldState.account = storage::accountId;
 	}
 
 	/** Runs a task on the sync thread, after every task queued before it. */

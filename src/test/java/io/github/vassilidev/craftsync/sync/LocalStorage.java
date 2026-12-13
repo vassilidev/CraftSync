@@ -17,7 +17,7 @@ import org.jspecify.annotations.Nullable;
 final class LocalStorage implements Storage {
 	private final Path dir;
 	volatile boolean offline;
-	volatile String owner = "me";
+	volatile String accountId = "1";
 
 	LocalStorage(Path dir) throws Exception {
 		this.dir = dir;
@@ -30,8 +30,8 @@ final class LocalStorage implements Storage {
 	}
 
 	@Override
-	public String owner() {
-		return owner;
+	public String accountId() {
+		return accountId;
 	}
 
 	@Override

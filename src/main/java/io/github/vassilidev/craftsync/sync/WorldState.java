@@ -32,7 +32,7 @@ public final class WorldState {
 	// Folder the state was written in: a copy of the folder made outside the game must not push to the same branch.
 	@Nullable String folder;
 	// Account whose repository holds the world: a world folder shared with a friend must not sync to the friend's account.
-	@Nullable String owner;
+	@Nullable String accountId;
 	Map<String, FileMeta> files = new TreeMap<>();
 
 	WorldState(String branch, String name) {
@@ -75,10 +75,10 @@ public final class WorldState {
 		return copied || !ours(state) ? null : state;
 	}
 
-	/** A state written before 0.2.4 names no account: it becomes this one's at its next save. */
+	/** A state written before 0.2.5 names no account: it becomes this one's at its next save. */
 	private static boolean ours(@Nullable WorldState state) {
 		String me = account.get();
-		return state == null || state.owner == null || me == null || state.owner.equalsIgnoreCase(me);
+		return state == null || state.accountId == null || me == null || state.accountId.equals(me);
 	}
 
 	public static boolean isSynced(Path world) {
@@ -108,8 +108,8 @@ public final class WorldState {
 
 	void save(Path world) throws IOException {
 		folder = world.getFileName().toString();
-		if (owner == null) {
-			owner = account.get();
+		if (accountId == null) {
+			accountId = account.get();
 		}
 		Path tmp = world.resolve(FILE + ".tmp");
 		Files.writeString(tmp, Json.GSON.toJson(this));

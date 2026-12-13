@@ -8,8 +8,8 @@ import org.jspecify.annotations.Nullable;
 public interface Storage {
 	boolean connected();
 
-	/** The account the repository belongs to, null when logged out. */
-	@Nullable String owner();
+	/** Id of the account the repository belongs to, which a rename doesn't change; null when unknown. */
+	@Nullable String accountId();
 
 	String url() throws IOException;
 
