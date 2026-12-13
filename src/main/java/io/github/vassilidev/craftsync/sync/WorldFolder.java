@@ -50,16 +50,26 @@ public final class WorldFolder {
 		recover(world);
 		Map<String, long[]> files = new TreeMap<>();
 		Files.walkFileTree(world, new SimpleFileVisitor<>() {
+			// A link inside is refused, never skipped: what it holds would count as deleted on the other computers. The world folder itself may be one.
 			@Override
-			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-				// A junction inside is skipped like a link (see isLink); the world folder itself may be one.
-				return attrs.isOther() && !dir.equals(world) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+				String path = world.relativize(dir).toString().replace('\\', '/');
+				if (attrs.isOther() && !dir.equals(world) && !excluded(path) && isLink(dir)) {
+					throw new SyncException(new Message("craftsync.error.link", path), SyncException.Next.RETRY);
+				}
+				return FileVisitResult.CONTINUE;
 			}
 
 			@Override
-			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
 				String path = world.relativize(file).toString().replace('\\', '/');
-				if (attrs.isRegularFile() && !excluded(path)) {
+				if (excluded(path)) {
+					return FileVisitResult.CONTINUE;
+				}
+				if (attrs.isSymbolicLink()) {
+					throw new SyncException(new Message("craftsync.error.link", path), SyncException.Next.RETRY);
+				}
+				if (attrs.isRegularFile()) {
 					files.put(path, stat(attrs));
 				}
 				return FileVisitResult.CONTINUE;
@@ -265,31 +275,43 @@ public final class WorldFolder {
 		return all;
 	}
 
-	/** A symbolic link, or an NTFS junction: Java takes a junction for a plain folder, only its attributes say "other". */
+	/**
+	 * A symbolic link, or a Windows folder that leads somewhere else (a junction). Java takes a junction for a plain folder and
+	 * only calls it "other", like any reparse point (deduplicated or cloud files): its real path tells where it actually leads.
+	 */
 	private static boolean isLink(Path p) {
+		BasicFileAttributes attrs;
 		try {
-			BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-			return attrs.isSymbolicLink() || attrs.isOther();
+			attrs = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 		} catch (IOException e) {
 			return false;
+		}
+		if (!attrs.isOther()) {
+			return attrs.isSymbolicLink();
+		}
+		Path absolute = p.toAbsolutePath();
+		try {
+			return !absolute.toRealPath().equals(absolute.getParent().toRealPath().resolve(absolute.getFileName().toString()));
+		} catch (IOException e) {
+			// A junction to a folder that no longer exists.
+			return true;
 		}
 	}
 
 	/** Copies a world without its sync state: the copy is a separate world. */
 	public static void copyTree(Path from, Path to) throws IOException {
-		try (Stream<Path> files = Files.walk(from)) {
-			for (Path p : files.toList()) {
-				String path = from.relativize(p).toString().replace('\\', '/');
-				if (excluded(path)) {
-					continue;
-				}
-				Path target = to.resolve(from.relativize(p).toString());
-				// Like the sync itself, a link is skipped: copying what it points to could pull in a file from outside.
-				if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
-					Files.createDirectories(target);
-				} else if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-					Files.copy(p, target, StandardCopyOption.COPY_ATTRIBUTES);
-				}
+		// The world folder itself may be a link; inside it, a link is left out: what it points to could be anywhere.
+		Path root = from.toRealPath();
+		for (Path p : walk(root)) {
+			String path = root.relativize(p).toString().replace('\\', '/');
+			if (excluded(path)) {
+				continue;
+			}
+			Path target = to.resolve(root.relativize(p).toString());
+			if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && !isLink(p)) {
+				Files.createDirectories(target);
+			} else if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+				Files.copy(p, target, StandardCopyOption.COPY_ATTRIBUTES);
 			}
 		}
 	}

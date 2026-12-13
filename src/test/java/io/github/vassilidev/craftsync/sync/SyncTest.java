@@ -38,6 +38,8 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Two computers sharing one repository, played through the engine the way the game drives it. */
@@ -321,6 +323,47 @@ class SyncTest {
 		assertEquals("thesis", read(tmp, "documents/thesis.txt"));
 		assertFalse(Files.exists(world.resolve("region/thesis.txt")));
 		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE), LinkOption.NOFOLLOW_LINKS));
+	}
+
+	@Test
+	void aLinkInAWorldBlocksItsUploadInsteadOfDeletingWhatItHolds() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		write(tmp, "other-disk/r.0.0.mca", "far away");
+		Files.createSymbolicLink(world.resolve("DIM1"), tmp.resolve("other-disk"));
+
+		SyncException refused = assertThrows(SyncException.class, () -> a.send(world));
+		assertEquals("craftsync.error.link", refused.text.key());
+		assertEquals("DIM1", refused.text.args()[0]);
+	}
+
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	void aJunctionIsALinkOnWindows() throws Exception {
+		Path world = newWorld("a");
+		write(tmp, "documents/thesis.txt", "thesis");
+		junction(world.resolve("data"), tmp.resolve("documents"));
+		Files.createDirectories(world.resolve(WorldFolder.ASIDE));
+		junction(world.resolve(WorldFolder.ASIDE).resolve("region"), tmp.resolve("documents"));
+		Files.writeString(world.resolve(WorldFolder.JOURNAL), "data/thesis.txt\n");
+
+		SyncException refused = assertThrows(SyncException.class, () -> WorldFolder.scan(world));
+		assertEquals("craftsync.error.link", refused.text.key());
+		assertEquals("thesis", read(tmp, "documents/thesis.txt"));
+		assertFalse(Files.exists(world.resolve(WorldFolder.ASIDE), LinkOption.NOFOLLOW_LINKS));
+		assertFalse(Files.exists(world.resolve("region/thesis.txt")));
+
+		Path copy = tmp.resolve("copy");
+		WorldFolder.copyTree(world, copy);
+		assertFalse(Files.exists(copy.resolve("data"), LinkOption.NOFOLLOW_LINKS));
+		assertEquals("level", read(copy, "level.dat"));
+		// Before the temporary folder is cleaned up, which would follow it.
+		Files.delete(world.resolve("data"));
+	}
+
+	private static void junction(Path link, Path target) throws Exception {
+		assertEquals(0, new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).inheritIO().start().waitFor());
 	}
 
 	@Test

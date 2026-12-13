@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4 - 2026-12-13
+
+- A link inside a world, or a junction on Windows, now stops its upload with a message naming it, instead of being skipped: its files no longer count as deleted on your other computers
+- On Windows, only folders that really lead somewhere else count as links: deduplicated or cloud folders are not refused
+- Copying a world leaves Windows junctions out, like links
+- The daily cleanup of the local cache keeps the last hour, which another game open on the same folder may still need
+- The tests also run on Windows, with a real junction
+
 ## 0.3.3 - 2026-12-13
 
 - The GitHub app is refused when it can reach any repository besides your worlds one, or has more permissions than its files, and this is checked again at every start: the game logs you out and says what to change

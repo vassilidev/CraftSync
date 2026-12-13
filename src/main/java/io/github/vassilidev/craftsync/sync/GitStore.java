@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -337,7 +338,8 @@ final class GitStore {
 			return;
 		}
 		try (Git git = new Git(repo())) {
-			git.gc().setExpire(Instant.now()).call();
+			// Not now: another game open on this folder may have just written objects no branch points to yet.
+			git.gc().setExpire(Instant.now().minus(1, ChronoUnit.HOURS)).call();
 		}
 		Files.writeString(stamp, "");
 	}

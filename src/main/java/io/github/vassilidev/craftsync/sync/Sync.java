@@ -496,10 +496,14 @@ public final class Sync {
 		}
 	}
 
-	/** A locked or forbidden file blocks every upload of the world, so the player has to know which one. */
+	/** A locked or forbidden file, or a link in the world, blocks every upload of the world, so the player has to know which one. */
 	boolean warnIfUnreadable(Exception e) {
 		if (e instanceof FileSystemException fs && !(e instanceof NoSuchFileException) && fs.getFile() != null) {
 			notify.accept(new Message("craftsync.toast.unreadable", Path.of(fs.getFile()).getFileName().toString()));
+			return true;
+		}
+		if (e instanceof SyncException known) {
+			notify.accept(known.text);
 			return true;
 		}
 		return false;
