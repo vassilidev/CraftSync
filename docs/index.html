@@ -350,6 +350,18 @@ button.slot:hover .tip, button.slot:focus .tip { opacity: 1; }
 .shots img { display: block; width: 100%; height: auto; image-rendering: auto; }
 .shots figcaption { margin-top: 6px; font-size: 15px; line-height: 1.4; }
 @media (max-width: 640px) { .shots { grid-template-columns: 1fr; } }
+/* Screenshot viewer */
+.viewer { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 16px 76px; border: 0; color: #fff; background: rgba(0, 0, 0, .88); }
+.viewer[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+.viewer::backdrop { background: none; }
+.viewer img { max-width: 100%; max-height: calc(100% - 60px); border: 3px solid #000; image-rendering: auto; }
+.viewer p { margin: 0; text-align: center; text-shadow: 2px 2px 0 #3F3F3F; }
+.viewer .btn { position: absolute; width: 48px; padding: 0; font-size: 24px; }
+.viewer-prev { left: 14px; top: calc(50% - 23px); }
+.viewer-next { right: 14px; top: calc(50% - 23px); }
+.viewer-close { right: 14px; top: 14px; }
+html:has(.viewer[open]) { overflow: hidden; }
+@media (max-width: 640px) { .viewer { padding: 70px 8px 76px; } .viewer-prev, .viewer-next { top: auto; bottom: 14px; } }
 
 /* Code */
 pre {
@@ -738,6 +750,14 @@ details p { margin: 0 0 14px 38px !important; }
 	<p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
 </footer>
 
+<dialog class="viewer" aria-label="Screenshot">
+	<img src="img/shots/craftsync-screen.webp" loading="lazy" alt="">
+	<p></p>
+	<button class="btn viewer-close" type="button" aria-label="Close" autofocus>×</button>
+	<button class="btn viewer-prev" type="button" aria-label="Previous">‹</button>
+	<button class="btn viewer-next" type="button" aria-label="Next">›</button>
+</dialog>
+
 <script src="https://cdn.jsdelivr.net/npm/skinview3d@3.4.2/bundles/skinview3d.bundle.js" integrity="sha384-IpD3xE/jsAa6T7+6PYhg/3FZ+8dAqrFryxJsRs3pCgIYC9b7rUZZbvSMOI1aoQkb" crossorigin="anonymous"></script>
 <script>
 const xmas = document.documentElement.classList.contains("xmas");
@@ -861,6 +881,26 @@ if (xmas) {
 	const saved = localStorage.getItem("craftsync-snow");
 	setSnow(saved ? saved === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
+
+// Screenshots open in a viewer: arrows to browse, Escape or a click outside to close.
+const viewer = document.querySelector(".viewer");
+const shots = [...document.querySelectorAll(".shots a")];
+let shown = 0;
+const showShot = i => {
+	shown = (i + shots.length) % shots.length;
+	const link = shots[shown];
+	Object.assign(viewer.querySelector("img"), { src: link.href, alt: link.querySelector("img").alt });
+	viewer.querySelector("p").textContent = link.nextElementSibling.textContent;
+};
+shots.forEach((link, i) => link.addEventListener("click", event => { event.preventDefault(); showShot(i); viewer.showModal(); }));
+viewer.querySelector(".viewer-prev").addEventListener("click", () => showShot(shown - 1));
+viewer.querySelector(".viewer-next").addEventListener("click", () => showShot(shown + 1));
+viewer.querySelector(".viewer-close").addEventListener("click", () => viewer.close());
+viewer.addEventListener("keydown", event => {
+	if (event.key === "ArrowLeft") showShot(shown - 1);
+	if (event.key === "ArrowRight") showShot(shown + 1);
+});
+viewer.addEventListener("click", event => { if (event.target === viewer) viewer.close(); });
 
 // Keep the download box and the version list in step with GitHub releases; the static HTML is the fallback.
 const day = date => new Date(date).toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "short", year: "numeric" });
