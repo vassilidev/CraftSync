@@ -11,12 +11,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheBuilder;
 import org.eclipse.jgit.dircache.DirCacheEntry;
 import org.eclipse.jgit.errors.CorruptObjectException;
+import org.eclipse.jgit.errors.NoRemoteRepositoryException;
 import org.eclipse.jgit.internal.JGitText;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Constants;
@@ -64,8 +66,19 @@ final class GitStore {
 			if (!Files.exists(dir.resolve("HEAD"))) {
 				Git.init().setBare(true).setDirectory(dir.toFile()).call().close();
 			}
+			// JGit never clears a lock left by a crash (or by the 5 s limit at exit), and only this game uses the cache.
+			try (Stream<Path> files = Files.walk(dir)) {
+				for (Path lock : files.filter(f -> f.getFileName().toString().endsWith(".lock")).toList()) {
+					LOG.info("Removing a lock left by an interrupted run: {}", dir.relativize(lock));
+					Files.deleteIfExists(lock);
+				}
+			}
 			repo = new FileRepositoryBuilder().setGitDir(dir.toFile()).setMustExist(true).build();
 			StoredConfig config = repo.getConfig();
+			// The cache inherits the player's ~/.gitconfig: their hooks must not run at every save, nor TLS checks be turned off.
+			config.setString("core", null, "hooksPath", dir.resolve("no-hooks").toString());
+			config.setBoolean("http", null, "sslVerify", true);
+			config.setBoolean("http", "https://github.com", "sslVerify", true);
 			// Region files are already compressed: deflating them again or searching deltas between them only takes CPU from the game.
 			config.setInt("core", null, "compression", 1);
 			config.setBoolean("pack", null, "deltacompression", false);
@@ -130,7 +143,7 @@ final class GitStore {
 		Repository repo = repo();
 		RefUpdate local = repo.updateRef(Constants.R_HEADS + branch);
 		local.setNewObjectId(commit);
-		// A ref left locked by a crash would otherwise push the old commit and report it as sent.
+		// If the local branch can't move (a lock, cleared at the next start), pushing would send the old commit and call it sent.
 		RefUpdate.Result moved = local.forceUpdate();
 		if (moved != RefUpdate.Result.NEW && moved != RefUpdate.Result.FORCED && moved != RefUpdate.Result.NO_CHANGE) {
 			throw new IOException("Local branch " + branch + " not updated: " + moved);
@@ -310,6 +323,12 @@ final class GitStore {
 		try {
 			return call.call(storage.url(), credentials);
 		} catch (TransportException e) {
+			for (Throwable t = e; t != null; t = t.getCause()) {
+				if (t instanceof NoRemoteRepositoryException) {
+					// Deleted, renamed, or closed to the GitHub app: logging in again checks the repository and says what to do.
+					throw new SyncException(new Message("craftsync.error.repo_gone"), SyncException.Next.FIX_IN_MENU);
+				}
+			}
 			String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
 			// Only GitHub's own 401 ("not authorized") means the token is gone: other failures must not log the player out.
 			if (message.contains("not authorized") && !message.contains("proxy")) {
@@ -357,7 +376,7 @@ final class GitStore {
 
 		@Override
 		public boolean isCancelled() {
-			return false;
+			return Activity.cancelled();
 		}
 
 		@Override

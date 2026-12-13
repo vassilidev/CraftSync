@@ -36,7 +36,8 @@ final class LocalStorage implements Storage {
 
 	@Override
 	public String url() {
-		return (offline ? dir.resolveSibling("unreachable.git") : dir).toUri().toString();
+		// Nothing listens on port 1: the connection is refused, as with no network.
+		return offline ? "http://127.0.0.1:1/remote.git" : dir.toUri().toString();
 	}
 
 	@Override

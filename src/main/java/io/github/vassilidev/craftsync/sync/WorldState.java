@@ -115,7 +115,10 @@ public final class WorldState {
 
 	/** Branch of a world that is synced or was synced before, so it never shows up as a world to download. */
 	public static @Nullable String knownBranch(Path world) {
-		WorldState state = isSynced(world) ? of(world) : read(world.resolve(PAUSED));
+		WorldState state = of(world);
+		if (state == null) {
+			state = read(world.resolve(PAUSED));
+		}
 		return state == null ? null : state.branch;
 	}
 
@@ -124,10 +127,11 @@ public final class WorldState {
 		Files.move(world.resolve(FILE), world.resolve(PAUSED), StandardCopyOption.REPLACE_EXISTING);
 	}
 
-	/** Sync was stopped on this very folder, not on the original of a folder copied by hand. */
-	static boolean resumable(Path world) {
+	/** Sync was stopped on this very folder by this game: not on the original of a folder copied by hand, nor in a downloaded map. */
+	static boolean resumable(Path world) throws IOException {
 		WorldState paused = read(world.resolve(PAUSED));
-		return paused != null && ours(paused) && (paused.folder == null || paused.folder.equals(world.getFileName().toString()));
+		return paused != null && ours(paused) && isKnown(paused.branch)
+			&& (paused.folder == null || paused.folder.equals(world.getFileName().toString()));
 	}
 
 	static void resume(Path world) throws IOException {

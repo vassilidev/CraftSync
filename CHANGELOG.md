@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 - 2026-12-13
+
+- **Security**: CraftSync now logs in through your own GitHub app, installed on your `craftsync-worlds` repository alone. It can't see or touch anything else on your account, and its login expires after 8 hours and renews itself while you play. A login from an older version keeps working, and the CraftSync menu offers to switch in three minutes
+- A new in-game guide opens each GitHub page already filled in, and an [illustrated guide](https://vassilidev.github.io/CraftSync/setup.html) shows every step with screenshots
+- "Log out" now offers to revoke CraftSync's access on GitHub too
+- Your own git hooks and git settings (from `~/.gitconfig`) no longer run or apply when CraftSync uploads
+- Opening a world offline no longer stops syncing for the whole game: it tries again at each save, and "Upload now" works once you're back online
+- A world downloaded for the first time is put together aside and moved in at once: a crash during the download no longer leaves half a world
+- A closed world is read again if a tool writes to it during the upload, so a half-written file never goes online
+- A lock left by a crash no longer blocks the uploads of a world
+- Files on disks that keep dates to the second (FAT32 USB sticks, some network shares) are checked again when they were just written
+- Long downloads and uploads from the CraftSync menu can be cancelled
+- The list of worlds online loads faster, and one world that can't be read no longer hides the others
+- The CraftSync menu and the world list no longer stutter with big worlds
+- Renaming a world in the game renames it on your other computers
+- If your repository is deleted or renamed, or your app can no longer open it, CraftSync says so and what to do
+- "Upload now" no longer says "up to date" when changes prepared in the background were still waiting
+- A map shipping a paused CraftSync state can no longer resume syncing to a branch your repository doesn't have
+- A damaged login file now reads as logged out instead of a login that fails
+
 ## 0.2.9 - 2026-12-13
 
 - Cleaning up a world's old versions online can no longer, in a rare timing, replace a version another computer had just uploaded: GitHub now checks and moves the branch in one step

@@ -65,6 +65,11 @@ public class CraftSyncClient implements ClientModInitializer {
 			}
 
 			@Override
+			public String name() {
+				return server.getWorldData().getLevelName();
+			}
+
+			@Override
 			public void flushNow() {
 				server.saveEverything(true, true, false);
 			}

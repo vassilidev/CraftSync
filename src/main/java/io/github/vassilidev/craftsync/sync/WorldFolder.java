@@ -30,6 +30,7 @@ import org.jspecify.annotations.Nullable;
 public final class WorldFolder {
 	static final String ASIDE = WorldState.FILE + ".aside";
 	static final String JOURNAL = WorldState.FILE + ".journal";
+	private static final long RACY_MS = 3000;
 
 	private WorldFolder() {}
 
@@ -44,7 +45,7 @@ public final class WorldFolder {
 			|| name.equals(".DS_Store");
 	}
 
-	/** Size and date of every file that is synced. */
+	/** {@link #stat} of every file that is synced. */
 	static Map<String, long[]> scan(Path world) throws IOException {
 		recover(world);
 		Map<String, long[]> files = new TreeMap<>();
@@ -53,7 +54,7 @@ public final class WorldFolder {
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 				String path = world.relativize(file).toString().replace('\\', '/');
 				if (attrs.isRegularFile() && !excluded(path)) {
-					files.put(path, new long[]{attrs.size(), attrs.lastModifiedTime().toMillis()});
+					files.put(path, stat(attrs));
 				}
 				return FileVisitResult.CONTINUE;
 			}
@@ -68,6 +69,18 @@ public final class WorldFolder {
 			}
 		});
 		return files;
+	}
+
+	/**
+	 * Size, date, and the date to record. Some disks keep dates to the second or two (FAT32 USB sticks, some network shares),
+	 * so a file rewritten with the same size right after it was read keeps its date. As git does with "racily clean" files,
+	 * a recent date on such a disk is recorded as -1: the next scan reads the file again instead of trusting it.
+	 */
+	static long[] stat(BasicFileAttributes attrs) {
+		long mtime = attrs.lastModifiedTime().toMillis();
+		// A date on a whole second is the sign of such a disk; elsewhere it is rare, and only costs reading the file again.
+		boolean racy = mtime % 1000 == 0 && System.currentTimeMillis() - mtime < RACY_MS;
+		return new long[]{attrs.size(), mtime, racy ? -1 : mtime};
 	}
 
 	static Set<String> changedSince(Map<String, long[]> scan, Map<String, FileMeta> previous) {
@@ -92,7 +105,7 @@ public final class WorldFolder {
 			if (changed.contains(path)) {
 				try (InputStream in = Files.newInputStream(world.resolve(path))) {
 					String sha = formatter.idFor(Constants.OBJ_BLOB, e.getValue()[0], in).name();
-					manifest.put(path, new FileMeta(e.getValue()[0], e.getValue()[1], sha));
+					manifest.put(path, FileMeta.of(e.getValue(), sha));
 				}
 			} else {
 				manifest.put(path, previous.get(path));

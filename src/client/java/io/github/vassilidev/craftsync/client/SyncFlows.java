@@ -3,6 +3,7 @@ package io.github.vassilidev.craftsync.client;
 import static io.github.vassilidev.craftsync.CraftSync.LOG;
 import static io.github.vassilidev.craftsync.client.CraftSyncClient.SYNC;
 
+import io.github.vassilidev.craftsync.sync.Activity;
 import io.github.vassilidev.craftsync.sync.Sync;
 import io.github.vassilidev.craftsync.sync.SyncException;
 import io.github.vassilidev.craftsync.sync.WorldFolder;
@@ -75,13 +76,27 @@ final class SyncFlows {
 	/** With {@code playLocal}, a failure while opening a world still lets the player play the copy already on this computer. */
 	static void runTask(Screen back, Component title, Task task, Runnable then, @Nullable Runnable playLocal) {
 		Minecraft mc = Minecraft.getInstance();
-		mc.gui.setScreen(new ProgressScreen(title));
+		// "Cancel" leaves at once; the task stops at its next file, before the world is touched.
+		AtomicBoolean cancelled = new AtomicBoolean();
+		mc.gui.setScreen(new ProgressScreen(title, null, () -> {
+			cancelled.set(true);
+			mc.gui.setScreen(back);
+		}));
 		SYNC.execute(() -> {
+			Activity.cancelWith(cancelled::get);
 			try {
 				task.run();
-				mc.execute(then);
+				if (!cancelled.get()) {
+					mc.execute(then);
+				}
 			} catch (Exception e) {
-				mc.execute(() -> showError(back, e, () -> runTask(back, title, task, then, playLocal), playLocal));
+				if (cancelled.get()) {
+					LOG.info("CraftSync task cancelled: {}", e.toString());
+				} else {
+					mc.execute(() -> showError(back, e, () -> runTask(back, title, task, then, playLocal), playLocal));
+				}
+			} finally {
+				Activity.cancelWith(null);
 			}
 		});
 	}

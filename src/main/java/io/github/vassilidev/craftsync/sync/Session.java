@@ -33,10 +33,15 @@ final class Session {
 	@Nullable ObjectId last;
 	Map<String, FileMeta> manifest;
 	volatile boolean busy = true;
+	// False until start() reached GitHub: offline when the world opened, it tries again at each save.
+	volatile boolean started;
 	volatile boolean broken;
 	// Set by "Upload now": the result of the next upload is shown to the player.
 	private volatile boolean announce;
 	private boolean warnedUnreadable;
+	private boolean warnedOffline;
+	// prime() took in changes that aren't online yet: a save with nothing new since still has them to send.
+	private volatile boolean ahead;
 	private long lastSnapshot;
 
 	Session(Sync sync, Path world, WorldState state, @Nullable Game game) {
@@ -51,6 +56,10 @@ final class Session {
 	void start() {
 		GitStore git = sync.git;
 		try {
+			if (game != null && !game.name().equals(state.name)) {
+				// Renamed in the game since it was turned on: the other computers get the new name with the next upload.
+				state.name = game.name();
+			}
 			LOG.info("Session start: {} ({})", state.name, state.branch);
 			ObjectId head = git.remoteHead(state.branch);
 			// Checked again now that the account id is surely known: the world may have opened before it was.
@@ -65,6 +74,7 @@ final class Session {
 				// The branch is gone (deleted, or another account): the first save sends the whole world.
 				manifest = Map.of();
 				LOG.info("{} is not online yet: the first save uploads all of it", state.name);
+				started = true;
 				prime();
 				return;
 			}
@@ -99,6 +109,7 @@ final class Session {
 					state.pending = null;
 				}
 				state.save(world);
+				started = true;
 				prime();
 				LOG.info("Session ready: {}", state.name);
 			} else {
@@ -106,9 +117,16 @@ final class Session {
 				pause();
 			}
 		} catch (Exception e) {
-			broken = true;
-			LOG.warn("Could not start sync session, playing offline", e);
-			sync.notify.accept(SyncException.isOffline(e) ? new Message("craftsync.toast.offline") : SyncException.describe(e));
+			LOG.warn("Could not start sync session, trying again at the next save", e);
+			if (SyncException.find(e) != null) {
+				// Login gone, repository gone: another try can't do better, the message says what to do.
+				broken = true;
+				sync.notify.accept(SyncException.describe(e));
+			} else if (!warnedOffline || announce) {
+				warnedOffline = true;
+				announce = false;
+				sync.notify.accept(SyncException.isOffline(e) ? new Message("craftsync.toast.offline") : SyncException.describe(e));
+			}
 		} finally {
 			busy = false;
 		}
@@ -141,7 +159,7 @@ final class Session {
 					String sha = ins.insert(Constants.OBJ_BLOB, stat[0], in).name();
 					// Written by the game while we read it: the copy may be torn, the next save takes it instead.
 					if (WorldFolder.unchanged(world, scan, Set.of(path))) {
-						primed.put(path, new FileMeta(stat[0], stat[1], sha));
+						primed.put(path, FileMeta.of(stat, sha));
 					}
 				} catch (IOException e) {
 					LOG.debug("Left {} to the next save", path, e);
@@ -155,6 +173,7 @@ final class Session {
 			Activity.clear();
 		}
 		manifest = primed;
+		ahead = true;
 		LOG.info("{}: {} files prepared ahead of the first save in {} ms", state.name, changed.size(), System.currentTimeMillis() - start);
 	}
 
@@ -166,6 +185,19 @@ final class Session {
 	/** Called on the server thread after every save; vanilla autosaves don't flush chunk IO, so we force one. */
 	void onSave(boolean flush) {
 		if (busy || broken || !game.running() || System.currentTimeMillis() - lastSnapshot < MIN_SNAPSHOT_GAP_MS) {
+			return;
+		}
+		if (!started) {
+			busy = true;
+			lastSnapshot = System.currentTimeMillis();
+			sync.io.execute(() -> {
+				start();
+				if (started && announce) {
+					// "Upload now" pressed while offline: the save that asked for it came too early.
+					lastSnapshot = 0;
+					game.requestSave();
+				}
+			});
 			return;
 		}
 		if (!flush) {
@@ -181,7 +213,7 @@ final class Session {
 			Map<String, long[]> scan = WorldFolder.scan(world);
 			Set<String> changed = WorldFolder.changedSince(scan, manifest);
 			LOG.info("Save of {}: {} files changed since the session began", state.name, changed.size());
-			if (changed.isEmpty() && last != null) {
+			if (changed.isEmpty() && last != null && !ahead) {
 				busy = false;
 				if (announce) {
 					announce = false;
@@ -225,7 +257,10 @@ final class Session {
 		try {
 			if (!sync.upload(this, scan, changed, stage, true)) {
 				pause();
-			} else if (announced) {
+			} else {
+				ahead = false;
+			}
+			if (!broken && announced) {
 				sync.notify.accept(new Message("craftsync.toast.sent", state.name));
 			}
 		} catch (Exception e) {

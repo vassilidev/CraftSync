@@ -77,7 +77,7 @@ No Realms subscription, no server, no USB stick, no git to install.
 - Worlds live in a private `craftsync-worlds` repository on **your** account
 - The mod creates it on first login
 - Your login token stays on your computer, in `~/.craftsync/` (`$XDG_DATA_HOME/craftsync/` on Linux when set), readable by your account only and never in the game folder: sharing your modpack doesn't share it
-- GitHub can't limit an OAuth app like this one to one repository: the mod only touches `craftsync-worlds`. Logging out only removes the token from your computer: revoke it in your GitHub settings, under Applications. If your account can reach work repositories, use a separate GitHub account
+- Your login only reaches the `craftsync-worlds` repository: the GitHub app you create is installed on it alone, can only read and write its files, and CraftSync refuses an app installed on all your repositories. Its token expires after 8 hours and renews itself. Logging out removes it from your computer; to revoke it, go to your GitHub settings, under Applications
 
 </td>
 </tr>
@@ -89,13 +89,13 @@ You need **Minecraft 26.3**, **[Fabric Loader](https://fabricmc.net/use/installe
 
 1. Download CraftSync from [Modrinth](https://modrinth.com/mod/craftsync), [CurseForge](https://www.curseforge.com/minecraft/mc-mods/craftsync) or the [latest GitHub release](https://github.com/vassilidev/CraftSync/releases/latest) and drop the `.jar` into your `mods` folder. Launchers like Prism, Modrinth App or the CurseForge app can install it for you.
 2. Start the game, open **Singleplayer** and click the ☁️ cloud next to the search box. No world yet? A cloud button sits in the top right of the **Create World** screen.
-3. The first time, the in-game guide helps you create a small GitHub app (about two minutes) and log in. Use the same Client ID on all your computers.
+3. The first time, the in-game guide helps you create your private repository and a small GitHub app limited to it (about three minutes), then log in. Use the same Client ID on all your computers. Every step is shown with screenshots in the [illustrated setup guide](https://vassilidev.github.io/CraftSync/setup.html) ([en français](https://vassilidev.github.io/CraftSync/fr/setup.html)).
 
 <details>
 <summary><b>Why a GitHub app?</b></summary>
 <br>
 
-Logging in uses GitHub's device flow: the mod shows a code, you approve it on github.com, and the mod never sees your password. The app belongs to you, so nobody else's credentials are involved. You can revoke access at any time in your GitHub settings, under **Applications**.
+Logging in uses GitHub's device flow: the mod shows a code, you approve it on github.com, and the mod never sees your password. The app belongs to you, so nobody else's credentials are involved, and it is installed on your worlds repository alone: CraftSync can't see or touch anything else on your account. You can revoke access at any time in your GitHub settings, under **Applications**.
 </details>
 
 ## ❓ FAQ
@@ -119,6 +119,8 @@ The mod tells you the world is open elsewhere. If you play anyway, the two games
 <br>
 
 Roughly the size of the world, plus what changed in your last 10 sessions. GitHub recommends staying under 1 GB per repository, which is plenty for a typical survival world.
+
+On your computer too: CraftSync keeps a copy of the last version of each synced world in `.minecraft/craftsync`, so a 2 GB world takes about 4 GB of disk.
 </details>
 
 <details>
@@ -145,7 +147,7 @@ The last 10 sessions are kept in the repository history. There's no in-game butt
 ./gradlew runClient   # dev client with the mod
 ```
 
-Requires Java 25. To skip the in-game setup in your own builds, put your OAuth app's Client ID in a git-ignored `local.properties`:
+Requires Java 25. To skip the in-game setup in your own builds, put your GitHub app's Client ID in a git-ignored `local.properties`:
 
 ```properties
 github_client_id=Ov23li...

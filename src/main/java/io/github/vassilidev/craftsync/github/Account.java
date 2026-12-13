@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.loader.api.FabricLoader;
 import org.eclipse.jgit.transport.CredentialsProvider;
@@ -50,8 +51,12 @@ public final class Account {
 		.followRedirects(HttpClient.Redirect.NORMAL)
 		.build();
 
+	// Renewed a little before GitHub's own expiry, so a long upload never starts with a token about to die.
+	private static final long RENEW_MARGIN_MS = 10 * 60 * 1000;
+
 	// The id stays when the account is renamed; logins saved before 0.2.5 get it from refresh().
-	private record Saved(String token, String login, @Nullable Long id) {}
+	// A GitHub App's token expires (at {@code expires}, 0 for never) and {@code refresh} gets the next one.
+	private record Saved(String token, String login, @Nullable Long id, @Nullable String refresh, long expires) {}
 
 	private static final class Token extends UsernamePasswordCredentialsProvider {
 		private final String token;
@@ -80,7 +85,7 @@ public final class Account {
 		}
 
 		@Override
-		public String url() throws SyncException {
+		public String url() throws IOException {
 			// Every git call starts here, on the sync thread: a login saved before 0.2.5 learns its account id before any upload.
 			Saved saved = current;
 			if (saved != null && saved.id() == null) {
@@ -90,7 +95,7 @@ public final class Account {
 		}
 
 		@Override
-		public CredentialsProvider credentials() throws SyncException {
+		public CredentialsProvider credentials() throws IOException {
 			return new Token(saved().token());
 		}
 
@@ -122,12 +127,70 @@ public final class Account {
 	}
 
 	/** Read once per use: another thread may log out in between, and token and login must come from the same login. */
-	private static Saved saved() throws SyncException {
+	private static Saved saved() throws IOException {
 		Saved saved = current;
 		if (saved == null) {
 			throw new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
 		}
-		return saved;
+		return saved.expires() == 0 || System.currentTimeMillis() < saved.expires() - RENEW_MARGIN_MS ? saved : renew(saved);
+	}
+
+	/** Gets the next token of a GitHub App login. A refresh token works only once, so it is spent by one thread at a time. */
+	private static synchronized Saved renew(Saved old) throws IOException {
+		Saved now = current;
+		if (now == null) {
+			throw new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
+		}
+		if (now != old) {
+			return now;
+		}
+		if (renewedElsewhere(old)) {
+			return current;
+		}
+		JsonObject o = old.refresh() == null ? new JsonObject() : form("https://github.com/login/oauth/access_token",
+			"client_id=" + enc(clientId()) + "&grant_type=refresh_token&refresh_token=" + enc(old.refresh()));
+		if (!o.has("access_token")) {
+			// Another game sharing this login may have spent the refresh token a moment ago.
+			if (renewedElsewhere(old)) {
+				return current;
+			}
+			LOG.warn("GitHub refused to renew the login: {}", o.has("error") ? o.get("error").getAsString() : "no refresh token");
+			throw expired(old.token());
+		}
+		Saved renewed = granted(o, old.login(), old.id());
+		save(renewed);
+		current = renewed;
+		return renewed;
+	}
+
+	/** True, and adopted, when the saved login holds another token: renewed by another game on this computer. */
+	private static boolean renewedElsewhere(Saved old) {
+		Saved disk = read();
+		if (disk == null || disk.token().equals(old.token())) {
+			return false;
+		}
+		current = disk;
+		return true;
+	}
+
+	private static Saved granted(JsonObject o, String login, @Nullable Long id) {
+		long expires = o.has("expires_in") ? System.currentTimeMillis() + o.get("expires_in").getAsLong() * 1000 : 0;
+		String refresh = o.has("refresh_token") ? o.get("refresh_token").getAsString() : null;
+		return new Saved(o.get("access_token").getAsString(), login, id, refresh, expires);
+	}
+
+	/** A GitHub App, whose Client ID starts with Iv, is installed on the worlds repository alone: its token reaches nothing else. */
+	public static boolean isApp() {
+		return clientId().startsWith("Iv");
+	}
+
+	/** Only for a Client ID pasted in game: a build with its own keeps it. */
+	public static boolean canChangeClientId() {
+		return builtInClientId().isBlank();
+	}
+
+	public static void forgetClientId() throws IOException {
+		Files.deleteIfExists(CLIENT_ID_FILE);
 	}
 
 	public static boolean hasClientId() {
@@ -163,7 +226,7 @@ public final class Account {
 	}
 
 	public static DeviceCode startLogin() throws IOException {
-		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + "&scope=repo"), HttpResponse.BodyHandlers.ofString());
+		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + (isApp() ? "" : "&scope=repo")), HttpResponse.BodyHandlers.ofString());
 		JsonObject o = parseObject(response.body());
 		String error = o != null && o.has("error") ? o.get("error").getAsString() : null;
 		// GitHub answers 404 to an unknown id. Only then, or without device flow, drop a pasted id so the setup guide shows
@@ -182,8 +245,8 @@ public final class Account {
 
 	public static boolean finishLogin(DeviceCode code, BooleanSupplier cancelled) throws IOException {
 		int interval = code.interval();
-		String token = null;
-		while (token == null) {
+		JsonObject grant = null;
+		while (grant == null) {
 			sleep(interval);
 			if (cancelled.getAsBoolean()) {
 				return false;
@@ -191,7 +254,7 @@ public final class Account {
 			JsonObject o = form("https://github.com/login/oauth/access_token",
 				"client_id=" + enc(clientId()) + "&device_code=" + enc(code.deviceCode()) + "&grant_type=urn:ietf:params:oauth:grant-type:device_code");
 			if (o.has("access_token")) {
-				token = o.get("access_token").getAsString();
+				grant = o;
 			} else if (!o.has("error")) {
 				throw new IOException("Unexpected device login reply");
 			} else {
@@ -205,10 +268,11 @@ public final class Account {
 			}
 		}
 
+		String token = grant.get("access_token").getAsString();
 		JsonObject user = api(token, "GET", "/user", null);
 		String login = user.get("login").getAsString();
 		ensureRepo(token, login);
-		Saved saved = new Saved(token, login, user.get("id").getAsLong());
+		Saved saved = granted(grant, login, user.get("id").getAsLong());
 		save(saved);
 		current = saved;
 		return true;
@@ -221,8 +285,9 @@ public final class Account {
 			return;
 		}
 		try {
+			saved = saved();
 			JsonObject user = api(saved.token(), "GET", "/user", null);
-			Saved now = new Saved(saved.token(), user.get("login").getAsString(), user.get("id").getAsLong());
+			Saved now = new Saved(saved.token(), user.get("login").getAsString(), user.get("id").getAsLong(), saved.refresh(), saved.expires());
 			if (!now.equals(saved) && current == saved) {
 				save(now);
 				current = now;
@@ -292,6 +357,10 @@ public final class Account {
 
 	private static void ensureRepo(String token, String login) throws IOException {
 		HttpResponse<String> repo = send(request(token, "/repos/" + login + "/" + REPO_NAME).GET().build(), HttpResponse.BodyHandlers.ofString());
+		if (repo.statusCode() == 404 && isApp()) {
+			// The app only sees the repositories it is installed on, and can't create one: the setup guide has the player do it.
+			throw new SyncException(new Message("craftsync.login.no_repo", REPO_NAME), SyncException.Next.RETRY);
+		}
 		if (repo.statusCode() == 404) {
 			JsonObject body = new JsonObject();
 			body.addProperty("name", REPO_NAME);
@@ -305,6 +374,30 @@ public final class Account {
 		JsonObject existing = parseObject(repo.body());
 		if (existing == null || !existing.has("private") || !existing.get("private").getAsBoolean()) {
 			throw new SyncException(new Message("craftsync.login.repo_public", REPO_NAME), SyncException.Next.RETRY);
+		}
+		if (isApp()) {
+			// Installed on every repository, the app would reach them all again: only the worlds repository is accepted.
+			for (JsonElement installation : api(token, "GET", "/user/installations", null).getAsJsonArray("installations")) {
+				if ("all".equals(installation.getAsJsonObject().get("repository_selection").getAsString())) {
+					throw new SyncException(new Message("craftsync.login.all_repos", REPO_NAME), SyncException.Next.RETRY);
+				}
+			}
+			addReadmeIfEmpty(token, "/repos/" + login + "/" + REPO_NAME);
+		}
+	}
+
+	/** In an empty repository the first world becomes the default branch, which GitHub then refuses to delete. */
+	private static void addReadmeIfEmpty(String token, String repo) {
+		try {
+			if (call(token, "GET", repo + "/branches?per_page=1", null).getAsJsonArray().isEmpty()) {
+				JsonObject readme = new JsonObject();
+				readme.addProperty("message", "Initial commit");
+				readme.addProperty("content", Base64.getEncoder().encodeToString(
+					("# " + REPO_NAME + "\nMinecraft worlds synced by CraftSync\n").getBytes(StandardCharsets.UTF_8)));
+				call(token, "PUT", repo + "/contents/README.md", readme);
+			}
+		} catch (IOException | RuntimeException e) {
+			LOG.warn("Could not add a README to the empty {} repository", REPO_NAME, e);
 		}
 	}
 
@@ -436,7 +529,21 @@ public final class Account {
 				}
 				Files.delete(OLD_FILE);
 			}
-			return Files.exists(FILE) ? GSON.fromJson(Files.readString(FILE), Saved.class) : null;
+		} catch (IOException | RuntimeException e) {
+			LOG.warn("Ignoring unreadable {}", OLD_FILE, e);
+		}
+		return read();
+	}
+
+	private static @Nullable Saved read() {
+		try {
+			Saved saved = Files.exists(FILE) ? GSON.fromJson(Files.readString(FILE), Saved.class) : null;
+			if (saved != null && (saved.token() == null || saved.token().isBlank() || saved.login() == null || saved.login().isBlank())) {
+				// Damaged: better logged out, with the menu offering to log in, than logged in with nothing that works.
+				LOG.warn("Ignoring incomplete {}", FILE);
+				return null;
+			}
+			return saved;
 		} catch (IOException | RuntimeException e) {
 			LOG.warn("Ignoring unreadable {}", FILE, e);
 			return null;

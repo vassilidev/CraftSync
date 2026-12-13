@@ -4,6 +4,7 @@ import static io.github.vassilidev.craftsync.CraftSync.LOG;
 import static io.github.vassilidev.craftsync.client.CraftSyncClient.SYNC;
 
 import com.mojang.blaze3d.Blaze3D;
+import io.github.vassilidev.craftsync.CraftSync;
 import io.github.vassilidev.craftsync.github.Account;
 import io.github.vassilidev.craftsync.sync.Sync;
 import io.github.vassilidev.craftsync.sync.WorldInfo;
@@ -12,11 +13,18 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
 import java.util.Set;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -42,11 +50,17 @@ import org.jspecify.annotations.Nullable;
 /** The CraftSync menu: first-time setup, GitHub login, then every world with what can be done with it. */
 final class SyncScreen extends Screen {
 	private static final int TEXT_WIDTH = 300;
+	// The name the guide suggested for the player's GitHub app, beside the Client ID it gives.
+	private static final Path APP_NAME = FabricLoader.getInstance().getConfigDir().resolve("craftsync-app-name.txt");
 	private static final int NAME_WIDTH = 150;
+
+	/** A world's sync state and the branch it had, even with sync stopped. */
+	private record Local(@Nullable WorldState state, @Nullable String branch) {}
 
 	final Screen parent;
 	private HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, 48, 33);
 	private @Nullable List<LevelSummary> worlds;
+	private Map<String, Local> local = Map.of();
 	private @Nullable List<Sync.RemoteWorld> remote;
 	private @Nullable Exception remoteError;
 	private boolean loadingWorlds;
@@ -98,11 +112,14 @@ final class SyncScreen extends Screen {
 
 	private void setupGuide(LinearLayout column) {
 		column.addChild(paragraph(Component.translatable("craftsync.setup.intro"), true));
-		LinearLayout steps = column.addChild(LinearLayout.vertical().spacing(4));
-		for (int i = 1; i <= 3; i++) {
-			steps.addChild(paragraph(Component.translatable("craftsync.setup.step" + i).withStyle(ChatFormatting.GRAY), false));
-		}
+		column.addChild(Button.builder(Component.translatable("craftsync.setup.tutorial"), b -> Blaze3D.openUri(tutorialPage())).width(220).build());
+		column.addChild(paragraph(Component.translatable("craftsync.setup.step1").withStyle(ChatFormatting.GRAY), false));
+		column.addChild(Button.builder(Component.translatable("craftsync.setup.repo"), b -> Blaze3D.openUri(newRepoPage())).width(220).build());
+		column.addChild(paragraph(Component.translatable("craftsync.setup.step2").withStyle(ChatFormatting.GRAY), false));
 		column.addChild(Button.builder(Component.translatable("craftsync.setup.open"), b -> Blaze3D.openUri(newAppPage())).width(220).build());
+		column.addChild(paragraph(Component.translatable("craftsync.setup.step3").withStyle(ChatFormatting.GRAY), false));
+		column.addChild(paragraph(Component.translatable("craftsync.setup.step4").withStyle(ChatFormatting.GRAY), false));
+		column.addChild(Button.builder(Component.translatable("craftsync.setup.install"), b -> Blaze3D.openUri(installPage())).width(220).build());
 
 		LinearLayout row = column.addChild(LinearLayout.horizontal().spacing(4));
 		EditBox field = new EditBox(font, 170, 20, Component.translatable("craftsync.setup.hint"));
@@ -133,6 +150,10 @@ final class SyncScreen extends Screen {
 			column.addChild(new StringWidget(Component.translatable("craftsync.loading"), font));
 			loadWorlds();
 			return;
+		}
+		if (!Account.isApp() && Account.canChangeClientId()) {
+			column.addChild(paragraph(Component.translatable("craftsync.safer.notice").withStyle(ChatFormatting.GOLD), true));
+			column.addChild(Button.builder(Component.translatable("craftsync.safer.switch"), b -> switchToApp()).width(220).build());
 		}
 		GridLayout grid = new GridLayout().columnSpacing(8).rowSpacing(6);
 		grid.defaultCellSetting().alignVerticallyMiddle();
@@ -174,10 +195,10 @@ final class SyncScreen extends Screen {
 	private void localRow(GridLayout.RowHelper rows, LevelSummary world, Set<String> here) {
 		Path dir = minecraft.getLevelSource().getLevelPath(world.getLevelId());
 		String name = world.getLevelName();
-		WorldState state = WorldState.isSynced(dir) ? WorldState.of(dir) : null;
-		String branch = WorldState.knownBranch(dir);
-		if (branch != null) {
-			here.add(branch);
+		Local read = local.getOrDefault(world.getLevelId(), new Local(null, null));
+		WorldState state = read.state();
+		if (read.branch() != null) {
+			here.add(read.branch());
 		}
 
 		rows.addChild(ImageWidget.sprite(16, 16, state != null ? CraftSyncClient.CLOUD : CraftSyncClient.CLOUD_OFF));
@@ -236,8 +257,17 @@ final class SyncScreen extends Screen {
 		loadingWorlds = true;
 		LevelStorageSource source = minecraft.getLevelSource();
 		try {
-			source.loadLevelSummaries(source.findLevelCandidates()).thenAcceptAsync(list -> {
-				worlds = list.stream().sorted(Comparator.comparingLong(LevelSummary::getLastPlayed).reversed()).toList();
+			source.loadLevelSummaries(source.findLevelCandidates()).thenApplyAsync(list -> {
+				// Read here, off the render thread: the state of a big world lists thousands of files.
+				Map<String, Local> read = new HashMap<>();
+				for (LevelSummary world : list) {
+					Path dir = source.getLevelPath(world.getLevelId());
+					read.put(world.getLevelId(), new Local(WorldState.of(dir), WorldState.knownBranch(dir)));
+				}
+				return Map.entry(list, read);
+			}).thenAcceptAsync(loaded -> {
+				local = loaded.getValue();
+				worlds = loaded.getKey().stream().sorted(Comparator.comparingLong(LevelSummary::getLastPlayed).reversed()).toList();
 				rebuildIfShown();
 			}, minecraft);
 		} catch (Exception e) {
@@ -300,13 +330,34 @@ final class SyncScreen extends Screen {
 		minecraft.gui.setScreen(new LoginScreen(this));
 	}
 
+	/** An OAuth app's token reaches every repository: starting over with the setup guide replaces it with a GitHub App. */
+	private void switchToApp() {
+		try {
+			Account.logout();
+			Account.forgetClientId();
+		} catch (IOException e) {
+			LOG.warn("Could not reset the login", e);
+		}
+		rebuildWidgets();
+	}
+
+	/** The mod has no secret to revoke the login with: only the player can, on GitHub, so the popup takes them there. */
 	private void logout() {
+		URI revoke = URI.create(Account.isApp() ? "https://github.com/settings/apps/authorizations" : "https://github.com/settings/applications");
 		try {
 			Account.logout();
 		} catch (IOException e) {
 			LOG.warn("Logout failed", e);
 		}
-		rebuildWidgets();
+		minecraft.gui.setScreen(new PopupScreen.Builder(this, Component.translatable("craftsync.logout.title"))
+			.setWidth(320)
+			.addMessage(Component.translatable("craftsync.logout.message"))
+			.addButton(Component.translatable("craftsync.logout.revoke"), p -> {
+				Blaze3D.openUri(revoke);
+				minecraft.gui.setScreen(this);
+			})
+			.addButton(CommonComponents.GUI_DONE, p -> minecraft.gui.setScreen(this))
+			.build());
 	}
 
 	private String pastedClientId() {
@@ -314,12 +365,51 @@ final class SyncScreen extends Screen {
 		return Account.looksLikeClientId(clipboard) ? clipboard : "";
 	}
 
-	/** GitHub's "new OAuth app" form; the query fills it in when GitHub honours it, the steps on screen cover the rest. */
-	private URI newAppPage() {
-		return URI.create("https://github.com/settings/applications/new"
-			+ "?oauth_application%5Bname%5D=" + enc(title.getString())
-			+ "&oauth_application%5Burl%5D=" + enc("http://localhost")
-			+ "&oauth_application%5Bcallback_url%5D=" + enc("http://localhost"));
+	/** GitHub's "new repository" form, filled in: the player only has to confirm. */
+	private static URI newRepoPage() {
+		return URI.create("https://github.com/new?owner=%40me&name=craftsync-worlds&visibility=private"
+			+ "&description=" + enc("Minecraft worlds synced by CraftSync"));
+	}
+
+	/**
+	 * GitHub's "new GitHub App" form, filled in: only this account can install it, and it may only read and write the
+	 * files of the repositories it is installed on.
+	 */
+	private static URI newAppPage() {
+		return URI.create("https://github.com/settings/apps/new?name=" + enc(appName())
+			+ "&url=" + enc("https://modrinth.com/mod/craftsync") + "&public=false&contents=write"
+			// Not in GitHub's list of parameters, but it ticks the box; without the first, the webhook box blocks the form.
+			+ "&webhook_active=false&device_flow_enabled=true");
+	}
+
+	/** The app's installation page, found from the name the guide suggested; the list of the player's apps if it isn't known. */
+	private static URI installPage() {
+		return Files.exists(APP_NAME)
+			? URI.create("https://github.com/apps/" + appName().toLowerCase(Locale.ROOT).replace(' ', '-') + "/installations/new")
+			: URI.create("https://github.com/settings/apps");
+	}
+
+	/** App names are unique across GitHub, hence the random end; kept so that the install button finds the same app. */
+	private static String appName() {
+		try {
+			if (Files.exists(APP_NAME)) {
+				return Files.readString(APP_NAME).strip();
+			}
+			String name = "CraftSync " + HexFormat.of().toHexDigits(new Random().nextInt()).substring(0, 6);
+			Files.writeString(APP_NAME, name);
+			return name;
+		} catch (IOException e) {
+			LOG.warn("Could not keep the GitHub app name", e);
+			return "CraftSync " + HexFormat.of().toHexDigits(new Random().nextInt()).substring(0, 6);
+		}
+	}
+
+	/** The illustrated setup guide on the mod's website, in French for a game in French. */
+	private URI tutorialPage() {
+		String home = FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
+			.flatMap(mod -> mod.getMetadata().getContact().get("homepage"))
+			.orElse("https://modrinth.com/mod/craftsync");
+		return URI.create(home + (minecraft.options.languageCode.startsWith("fr") ? "fr/" : "") + "setup.html");
 	}
 
 	private static String enc(String value) {

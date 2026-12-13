@@ -8,10 +8,12 @@ import static io.github.vassilidev.craftsync.sync.WorldFolder.shas;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -151,7 +153,13 @@ public final class Sync {
 			if (!remote.containsKey("level.dat")) {
 				throw new SyncException(new Message("craftsync.error.incomplete"), SyncException.Next.BACK);
 			}
-			Files.createDirectories(world);
+			state.commit = head.name();
+			state.synced = System.currentTimeMillis();
+			if (!Files.exists(world)) {
+				LOG.info("Download of {}: {} files into a new folder", state.name, remote.size());
+				create(world, remote, state);
+				return;
+			}
 			Map<String, FileMeta> local = WorldFolder.manifest(world, state.files);
 
 			List<String> todo = remote.keySet().stream()
@@ -165,23 +173,58 @@ public final class Sync {
 			WorldFolder.deleteTree(tmp);
 			for (int i = 0; i < todo.size(); i++) {
 				Activity.progress((float) i / todo.size());
+				Activity.stopIfCancelled();
 				git.copyBlob(remote.get(todo.get(i)), tmp.resolve(todo.get(i)));
 			}
 			WorldFolder.swapIn(world, tmp, todo, gone);
 			WorldFolder.deleteTree(tmp);
-
-			Map<String, FileMeta> files = new TreeMap<>();
-			for (Map.Entry<String, ObjectId> e : remote.entrySet()) {
-				BasicFileAttributes attrs = Files.readAttributes(world.resolve(e.getKey()), BasicFileAttributes.class);
-				files.put(e.getKey(), new FileMeta(attrs.size(), attrs.lastModifiedTime().toMillis(), e.getValue().name()));
-			}
-			state.files = files;
-			state.commit = head.name();
-			state.synced = System.currentTimeMillis();
+			state.files = recorded(world, remote);
 			state.save(world);
 		} finally {
 			Activity.clear();
 		}
+	}
+
+	/**
+	 * Writes a new world folder, with {@code state} when it is synced. It is put together aside and moved in at once: a crash
+	 * never leaves half a world that passes for a whole one.
+	 */
+	private void create(Path world, Map<String, ObjectId> files, @Nullable WorldState state) throws Exception {
+		Path tmp = home.resolve("download");
+		WorldFolder.deleteTree(tmp);
+		// Named like the world: the state written in it names the folder it belongs to.
+		Path ready = tmp.resolve(world.getFileName().toString());
+		List<String> paths = List.copyOf(files.keySet());
+		for (int i = 0; i < paths.size(); i++) {
+			Activity.progress((float) i / paths.size());
+			Activity.stopIfCancelled();
+			git.copyBlob(files.get(paths.get(i)), ready.resolve(paths.get(i)));
+		}
+		if (state != null) {
+			state.files = recorded(ready, files);
+			state.save(ready);
+		}
+		Files.createDirectories(world.getParent());
+		try {
+			Files.move(ready, world, StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException e) {
+			// The worlds are on another disk than the game: file by file, with the journal that undoes a crash.
+			Files.createDirectories(world);
+			WorldFolder.swapIn(world, ready, paths, List.of());
+			if (state != null) {
+				state.save(world);
+			}
+		}
+		WorldFolder.deleteTree(tmp);
+	}
+
+	private static Map<String, FileMeta> recorded(Path dir, Map<String, ObjectId> files) throws IOException {
+		Map<String, FileMeta> out = new TreeMap<>();
+		for (Map.Entry<String, ObjectId> e : files.entrySet()) {
+			long[] stat = WorldFolder.stat(Files.readAttributes(dir.resolve(e.getKey()), BasicFileAttributes.class));
+			out.put(e.getKey(), FileMeta.of(stat, e.getValue().name()));
+		}
+		return out;
 	}
 
 	/** Uploads the closed world as a new commit on top of {@code head}: used to keep the local copy in a conflict. */
@@ -194,16 +237,17 @@ public final class Sync {
 		s.base = head;
 		s.last = head;
 		s.manifest = Map.of();
-		Map<String, long[]> scan = WorldFolder.scan(world);
-		if (!upload(s, scan, scan.keySet(), world, false)) {
+		if (!uploadFolder(s)) {
 			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
 		}
 	}
 
 	/** Writes a version's files into a new folder, without any sync state: used to keep the version not chosen in a conflict. */
 	public void extract(RevCommit commit, Path target) throws Exception {
-		for (Map.Entry<String, ObjectId> e : git.readTree(commit).entrySet()) {
-			git.copyBlob(e.getValue(), target.resolve(e.getKey()));
+		try {
+			create(target, git.readTree(commit), null);
+		} finally {
+			Activity.progress(-1);
 		}
 	}
 
@@ -213,7 +257,16 @@ public final class Sync {
 			WorldState.resume(world);
 			return;
 		}
-		uploadClosedWorld(world, WorldState.create(name), null);
+		WorldState state = WorldState.create(name);
+		try {
+			uploadClosedWorld(world, state, null);
+		} catch (Exception e) {
+			if (Activity.cancelled() && !state.uploaded()) {
+				// Cancelled by the player: the world isn't synced, rather than synced and waiting for the next game.
+				Files.deleteIfExists(world.resolve(WorldState.FILE));
+			}
+			throw e;
+		}
 	}
 
 	/** "Upload" for a closed world: puts this computer's version online; false when the repository already has it. */
@@ -242,13 +295,28 @@ public final class Sync {
 
 	/** Every world online, most recently played first. */
 	public List<RemoteWorld> remoteWorlds() throws Exception {
-		List<RemoteWorld> worlds = new ArrayList<>();
-		for (String branch : git.remoteBranches()) {
-			byte[] json = storage.readFile(branch, WorldInfo.FILE);
-			WorldInfo info = json == null ? null : WorldInfo.parse(json);
-			if (info != null) {
-				worlds.add(new RemoteWorld(branch, info));
+		// One request per world, all at once; one that fails only leaves that world out, unless they all fail.
+		List<Object> reads = git.remoteBranches().parallelStream().map(branch -> {
+			try {
+				byte[] json = storage.readFile(branch, WorldInfo.FILE);
+				WorldInfo info = json == null ? null : WorldInfo.parse(json);
+				return info == null ? (Object) branch : new RemoteWorld(branch, info);
+			} catch (Exception e) {
+				return e;
 			}
+		}).toList();
+		List<RemoteWorld> worlds = new ArrayList<>();
+		Exception failed = null;
+		for (Object read : reads) {
+			if (read instanceof RemoteWorld world) {
+				worlds.add(world);
+			} else if (read instanceof Exception e) {
+				LOG.warn("Could not read a world online", e);
+				failed = e;
+			}
+		}
+		if (failed != null && worlds.isEmpty()) {
+			throw failed;
 		}
 		worlds.sort(Comparator.comparingLong((RemoteWorld w) -> w.info().time()).reversed());
 		return worlds;
@@ -353,9 +421,12 @@ public final class Sync {
 			finishing = true;
 			io.execute(() -> {
 				try {
-					if (!s.broken) {
-						Map<String, long[]> scan = WorldFolder.scan(s.world);
-						boolean sent = upload(s, scan, WorldFolder.changedSince(scan, s.manifest), s.world, false);
+					if (!s.started && !s.broken) {
+						// Offline since the world opened: one more try, so this game still goes up.
+						s.start();
+					}
+					if (s.started && !s.broken) {
+						boolean sent = uploadFolder(s);
 						notify.accept(sent ? new Message("craftsync.toast.sent", s.state.name) : new Message("craftsync.toast.conflict_later"));
 					}
 					if (!closing) {
@@ -423,6 +494,28 @@ public final class Sync {
 		return ins.insert(Constants.OBJ_BLOB, Json.GSON.toJson(info).getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** A file of the world moved while it was read. */
+	private static final class Torn extends IOException {
+		Torn() {
+			super("A file of the world changed while it was read");
+		}
+	}
+
+	/** Uploads a closed world from its own folder, read again if something wrote to it meanwhile. */
+	private boolean uploadFolder(Session s) throws Exception {
+		for (int attempt = 1; ; attempt++) {
+			Map<String, long[]> scan = WorldFolder.scan(s.world);
+			try {
+				return upload(s, scan, WorldFolder.changedSince(scan, s.manifest), s.world, false);
+			} catch (Torn e) {
+				if (attempt == 3) {
+					throw e;
+				}
+				LOG.info("{} changed while it was read: reading it again", s.state.name);
+			}
+		}
+	}
+
 	/** Builds a commit of the world and pushes it; false when another computer pushed in between, so nothing was overwritten. */
 	boolean upload(Session s, Map<String, long[]> scan, Set<String> changed, Path source, boolean open) throws Exception {
 		for (Map.Entry<String, long[]> e : scan.entrySet()) {
@@ -455,9 +548,10 @@ public final class Sync {
 					String path = e.getKey();
 					FileMeta meta = s.manifest.get(path);
 					if (changed.contains(path) || meta == null) {
+						Activity.stopIfCancelled();
 						Path file = source.resolve(path);
 						try (InputStream in = Files.newInputStream(file)) {
-							meta = new FileMeta(e.getValue()[0], e.getValue()[1], ins.insert(Constants.OBJ_BLOB, Files.size(file), in).name());
+							meta = FileMeta.of(e.getValue(), ins.insert(Constants.OBJ_BLOB, Files.size(file), in).name());
 						}
 						Activity.progress((float) ++done / changed.size());
 					}
@@ -471,6 +565,10 @@ public final class Sync {
 				commit = GitStore.insertCommit(ins, GitStore.writeTree(ins, tree), s.base, (open ? "💾 " : "✔ ") + machine.host());
 				parts = parts(ins, fresh);
 				ins.flush();
+			}
+			// Read from the world folder itself: something writing to it meanwhile (a tool, "Optimize world") may have torn a file.
+			if (source.equals(s.world) && !WorldFolder.unchanged(source, scan, changed)) {
+				throw new Torn();
 			}
 			Activity.set(new Message("craftsync.activity.upload", s.state.name));
 			Activity.progress(-1);

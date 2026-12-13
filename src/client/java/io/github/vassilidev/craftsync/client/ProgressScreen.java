@@ -26,7 +26,7 @@ final class ProgressScreen extends Screen {
 		this(title, null, null);
 	}
 
-	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all; {@code back} leaves at any time. */
+	/** With {@code playLocal}, a "play without waiting" button shows up if GitHub doesn't answer at all; {@code back} cancels at any time. */
 	ProgressScreen(Component title, @Nullable Runnable playLocal, @Nullable Runnable back) {
 		super(title);
 		this.playLocal = playLocal;
@@ -44,7 +44,7 @@ final class ProgressScreen extends Screen {
 		}
 		Runnable leave = back;
 		if (leave != null) {
-			addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> leave.run())
+			addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> leave.run())
 				.bounds(width / 2 - 80, height / 2 + 58, 160, 20)
 				.build());
 		}

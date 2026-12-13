@@ -4,6 +4,9 @@ package io.github.vassilidev.craftsync.sync;
 public interface Game {
 	boolean running();
 
+	/** The world's name, as the player last set it. */
+	String name();
+
 	/** Called on the server thread during a save: writes every chunk to disk now, which ends in another save event. */
 	void flushNow();
 

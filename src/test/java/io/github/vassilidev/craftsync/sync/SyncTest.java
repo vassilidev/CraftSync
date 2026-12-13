@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -58,6 +59,10 @@ class SyncTest {
 		Path world = tmp.resolve(pc + "-saves").resolve("Monde");
 		write(world, "level.dat", "level");
 		write(world, "region/r.0.0.mca", "region");
+		// Played a while ago: a date that could be on a whole second just now would make the engine read the files again.
+		FileTime before = FileTime.fromMillis(System.currentTimeMillis() - 3_600_001);
+		Files.setLastModifiedTime(world.resolve("level.dat"), before);
+		Files.setLastModifiedTime(world.resolve("region/r.0.0.mca"), before);
 		return world;
 	}
 
@@ -408,6 +413,112 @@ class SyncTest {
 	}
 
 	@Test
+	void aPausedStateShippedWithAMapIsNotResumed() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		Files.writeString(world.resolve(WorldState.FILE + ".off"), "{\"branch\":\"worlds/map-abcdef\",\"name\":\"Map\"}");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		assertNotEquals("worlds/map-abcdef", branch);
+		assertEquals("region", new String(remote.readFile(branch, "region/r.0.0.mca")));
+	}
+
+	@Test
+	void aFileRewrittenWithinTheSameSecondIsReadAgain() throws Exception {
+		Path world = newWorld("a");
+		// A disk that keeps dates to the second, like a FAT32 USB stick: both versions get the same date and size.
+		FileTime second = FileTime.fromMillis(System.currentTimeMillis() / 1000 * 1000);
+		Files.setLastModifiedTime(world.resolve("level.dat"), second);
+		Map<String, FileMeta> first = WorldFolder.manifest(world, Map.of());
+		write(world, "level.dat", "LEVEL");
+		Files.setLastModifiedTime(world.resolve("level.dat"), second);
+		assertNotEquals(first.get("level.dat").sha(), WorldFolder.manifest(world, first).get("level.dat").sha());
+	}
+
+	@Test
+	void aWorldOpenedOfflineIsSyncedOnceBackOnline() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		remote.offline = true;
+		a.begin(world, new FakeGame());
+		drain(a);
+		assertEquals(Sync.Live.READY, a.live(), "not paused for the whole game");
+
+		remote.offline = false;
+		write(world, "region/r.0.0.mca", "played offline");
+		a.sendNow();
+		a.onSave(true);
+		drain(a);
+		a.onSave(true);
+		drain(a);
+		assertEquals("played offline", new String(remote.readFile(branch, "region/r.0.0.mca")));
+	}
+
+	@Test
+	void aWorldRenamedInTheGameIsRenamedOnline() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		FakeGame game = new FakeGame();
+		game.name = "Château";
+		a.begin(world, game);
+		drain(a);
+		assertEquals("Château", a.remoteWorlds().getFirst().info().name());
+	}
+
+	@Test
+	void aLockLeftByACrashIsCleared() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		String branch = WorldState.of(world).branch;
+		Path lock = tmp.resolve("a/repo.git/refs/heads/" + branch + ".lock");
+		Files.createDirectories(lock.getParent());
+		Files.writeString(lock, "");
+		write(world, "region/r.0.0.mca", "after the crash");
+		assertTrue(pc("a").send(world));
+		assertEquals("after the crash", new String(remote.readFile(branch, "region/r.0.0.mca")));
+	}
+
+	@Test
+	void thePlayersGitHooksDontRun() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		// Where git looks for hooks by default; a core.hooksPath in ~/.gitconfig works the same way.
+		Path hook = tmp.resolve("a/repo.git/hooks/pre-push");
+		Files.createDirectories(hook.getParent());
+		Files.writeString(hook, "#!/bin/sh\nexit 1\n");
+		hook.toFile().setExecutable(true);
+		write(world, "region/r.0.0.mca", "pushed anyway");
+		assertTrue(a.send(world));
+	}
+
+	@Test
+	void aCancelledFirstUploadLeavesTheWorldUnsynced() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		Activity.cancelWith(() -> true);
+		try {
+			assertThrows(SyncException.class, () -> a.enable(world, "Monde"));
+		} finally {
+			Activity.cancelWith(null);
+		}
+		assertNull(WorldState.of(world));
+	}
+
+	@Test
+	void aRepositoryDeletedOnGitHubSaysWhatToDo() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		WorldFolder.deleteTree(tmp.resolve("remote.git"));
+		assertEquals("craftsync.error.repo_gone", assertThrows(SyncException.class, () -> a.send(world)).text.key());
+	}
+
+	@Test
 	void aPlaySessionIsOneCommitOnTopOfTheVersionItStartedFrom() throws Exception {
 		Sync a = pc("a");
 		Path world = newWorld("a");
@@ -592,10 +703,16 @@ class SyncTest {
 	private static final class FakeGame implements Game {
 		final AtomicInteger flushes = new AtomicInteger();
 		final AtomicInteger saves = new AtomicInteger();
+		String name = "Monde";
 
 		@Override
 		public boolean running() {
 			return true;
+		}
+
+		@Override
+		public String name() {
+			return name;
 		}
 
 		@Override

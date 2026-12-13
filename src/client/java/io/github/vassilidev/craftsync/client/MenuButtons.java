@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
@@ -67,11 +68,14 @@ public final class MenuButtons {
 
 	private static void refreshSyncedIds(Minecraft client) {
 		Path saves = client.getLevelSource().getBaseDir();
-		try (Stream<Path> worlds = Files.list(saves)) {
-			syncedIds = worlds.filter(WorldState::isSynced).map(p -> p.getFileName().toString()).collect(Collectors.toSet());
-		} catch (IOException e) {
-			syncedIds = Set.of();
-		}
+		// Off the render thread: the state of a big world lists thousands of files.
+		CompletableFuture.runAsync(() -> {
+			try (Stream<Path> worlds = Files.list(saves)) {
+				syncedIds = worlds.filter(WorldState::isSynced).map(p -> p.getFileName().toString()).collect(Collectors.toSet());
+			} catch (IOException e) {
+				syncedIds = Set.of();
+			}
+		});
 	}
 
 	private static void welcomeOnce() {

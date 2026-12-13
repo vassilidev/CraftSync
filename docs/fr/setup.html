@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Préparer GitHub pour CraftSync, pas à pas</title>
+<meta name="description" content="Le guide illustré pour installer CraftSync : un repo privé pour tes mondes et ta propre app GitHub qui ne peut ouvrir que ce repo. Environ trois minutes.">
+<link rel="icon" href="../img/icon.png">
+<link rel="alternate" hreflang="en" href="https://vassilidev.github.io/CraftSync/setup.html">
+<script>
+// Christmas look from December 1 to January 6.
+{ const d = new Date(); if (d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6)) document.documentElement.classList.add("xmas"); }
+</script>
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<a class="skip" href="#contenu">Aller au contenu</a>
+
+<header class="banner" id="haut">
+	<a class="lang" href="../setup.html" hreflang="en" lang="en">English</a>
+	<div class="logo-wrap">
+		<h1 class="logo">CraftSync</h1>
+		<span class="splash">3 minutes !</span>
+	</div>
+	<p class="tagline">Prépare GitHub une fois, pas à pas.</p>
+</header>
+
+<nav class="nav" aria-label="Sections">
+	<a href="./"><img src="../img/world.png" alt="">Accueil</a>
+	<a href="#etapes"><img src="../img/crafting-table.png" alt="">Les étapes</a>
+	<a href="#autres-pc"><img src="../img/download.png" alt="">Autres PC</a>
+	<a href="#controle"><img src="../img/book.png" alt="">Garder la main</a>
+	<a href="https://github.com/vassilidev/CraftSync"><img src="../img/github.png" alt="">Code source</a>
+</nav>
+
+<div class="page solo" id="contenu">
+	<main class="tuto">
+		<article class="gui">
+			<h2>Deux choses sur GitHub, faites une seule fois</h2>
+			<p><b>Un repo privé</b>, c'est le coffre où tes mondes sont rangés. <b>Ta propre app GitHub</b>, c'est la clé dont CraftSync se sert, et elle n'ouvre que ce coffre : elle ne voit ni ne touche tes autres repos, ton profil ou tes réglages.</p>
+			<p>Les deux se font depuis le menu CraftSync en trois minutes environ : le mod ouvre chaque page GitHub déjà remplie, tu cliques surtout sur le bouton vert. Tes autres PC n'ont besoin que du Client ID de l'app.</p>
+			<p class="note">Ouvre d'abord le menu CraftSync : Solo, puis le nuage à côté de la recherche (ou le nuage en haut à droite de l'écran de création de monde). Garde le jeu ouvert à côté de ton navigateur.</p>
+		</article>
+
+		<section class="gui" id="etapes" aria-labelledby="etapes-titre">
+			<h2 id="etapes-titre">Les étapes</h2>
+			<ol class="steps">
+				<li><div>
+					<p><b>Crée le repo privé</b>Clique sur « Créer mon repo » dans le jeu. GitHub s'ouvre avec tout de choisi : le nom <code>craftsync-worlds</code> et Private. Descends et clique sur « Create repository ». Tu l'as déjà ? Passe à l'étape 2.</p>
+					<figure><img src="../img/setup/repo-form.png" width="750" height="350" alt="Le formulaire de nouveau repo de GitHub, rempli avec craftsync-worlds et Private"><figcaption>Le nom, la description et Private sont déjà remplis.</figcaption></figure>
+					<figure><img src="../img/setup/repo-create.png" width="485" height="125" alt="Le bouton Create repository"><figcaption>Tout en bas de la page.</figcaption></figure>
+				</div></li>
+				<li><div>
+					<p><b>Crée ton app GitHub</b>De retour dans le jeu, clique sur « Créer mon app GitHub ». Le formulaire est rempli lui aussi : un nom comme « CraftSync a1b2c3 », la seule permission utile (les fichiers d'un repo), la connexion depuis un jeu activée, et seul ton compte peut l'installer. Descends tout en bas et clique sur « Create GitHub App ». Si GitHub demande ton mot de passe ou un code, c'est GitHub qui vérifie que c'est bien toi.</p>
+					<figure><img src="../img/setup/app-form.png" width="700" height="427" alt="Le formulaire de nouvelle app GitHub avec le nom CraftSync a1b2c3"><figcaption>Rien à taper : le nom finit par des lettres au hasard, car un nom d'app est unique sur GitHub.</figcaption></figure>
+					<figure><img src="../img/setup/app-create.png" width="734" height="588" alt="Les permissions et le bouton Create GitHub App"><figcaption>« Only on this account », puis « Create GitHub App ».</figcaption></figure>
+				</div></li>
+				<li><div>
+					<p><b>Copie le Client ID</b>La page qui s'ouvre est celle de ton app. Copie son « Client ID » (il commence par <code>Iv</code>) : de retour dans le jeu, il apparaît tout seul dans le champ. Ce n'est pas un secret, il ne fait que nommer ton app.</p>
+					<figure><img src="../img/setup/app-client-id.png" width="941" height="246" alt="La page de l'app avec son Client ID"><figcaption>Copie le Client ID.</figcaption></figure>
+				</div></li>
+				<li><div>
+					<p><b>Installe l'app sur craftsync-worlds seulement</b>Clique sur « Installer mon app sur le repo » dans le jeu, ou sur « Install App » à gauche de la page de ton app, puis sur « Install ». Choisis « Only select repositories », sélectionne <code>craftsync-worlds</code>, puis « Install ». Jamais « All repositories » : CraftSync le refuse.</p>
+					<figure><img src="../img/setup/app-install-menu.png" width="941" height="246" alt="L'entrée Install App dans le menu de l'app"><figcaption>« Install App », puis « Install » à côté de ton compte.</figcaption></figure>
+					<figure><img src="../img/setup/install-repos.png" width="941" height="374" alt="Only select repositories, avec craftsync-worlds sélectionné"><figcaption>Only select repositories, puis craftsync-worlds.</figcaption></figure>
+					<figure><img src="../img/setup/install-permissions.png" width="941" height="167" alt="Permissions : lecture des métadonnées, lecture et écriture du code"><figcaption>Ce que l'app peut faire : lire et écrire les fichiers de ce repo. Rien d'autre.</figcaption></figure>
+				</div></li>
+				<li><div>
+					<p><b>Valide, puis connecte-toi</b>Dans le jeu, clique sur « Valider » à côté du Client ID, puis sur « Se connecter avec GitHub ». Un code s'affiche dans le jeu et ton navigateur ouvre la page d'appareil de GitHub : « Continue », tape le code, puis « Authorize ». De retour dans le jeu, tes mondes s'affichent : clique sur « Synchroniser » à côté de ceux à garder synchronisés.</p>
+					<figure><img src="../img/setup/login-continue.png" width="520" height="260" alt="La page Device Activation de GitHub avec un bouton Continue"><figcaption>Ton compte, « Continue ».</figcaption></figure>
+					<figure><img src="../img/setup/login-code.png" width="520" height="400" alt="Huit cases pour le code affiché dans le jeu"><figcaption>Le code affiché dans le jeu.</figcaption></figure>
+					<figure><img src="../img/setup/login-authorize.png" width="490" height="613" alt="GitHub demande d'autoriser CraftSync a1b2c3"><figcaption>« Act on your behalf » est la formule habituelle de GitHub : ton app ne peut quand même ouvrir que le repo où tu l'as installée.</figcaption></figure>
+				</div></li>
+			</ol>
+		</section>
+
+		<section class="gui" id="autres-pc" aria-labelledby="autres-pc-titre">
+			<h2 id="autres-pc-titre">Sur tes autres PC</h2>
+			<p>Pas de nouveau repo, pas de nouvelle app. Installe le mod, ouvre le menu CraftSync, colle le même Client ID et connecte-toi. Tu retrouves le Client ID sur GitHub dans <a href="https://github.com/settings/apps">Settings, Developer settings, GitHub Apps</a>, puis ton app.</p>
+			<p>Clique ensuite sur « Récupérer » à côté d'un monde : c'est le même monde, et il reste synchronisé.</p>
+		</section>
+
+		<section class="gui" id="controle" aria-labelledby="controle-titre">
+			<h2 id="controle-titre">Garder la main</h2>
+			<p><b>Ce que CraftSync peut atteindre :</b> les fichiers de <code>craftsync-worlds</code>. Pas tes autres repos, pas ton profil, pas ton e-mail.</p>
+			<p><b>La connexion se renouvelle toute seule.</b> La clé que CraftSync garde dure huit heures et se renouvelle pendant que tu joues. Un PC resté éteint plus de six mois te demandera de te reconnecter.</p>
+			<p><b>Arrêter un monde :</b> « Arrêter » à côté de lui dans le menu CraftSync. Il reste sur ton PC et sur GitHub, avec son historique.</p>
+			<p><b>Se déconnecter :</b> « Se déconnecter » en bas du menu CraftSync oublie la connexion sur ce PC.</p>
+			<p><b>Couper l'accès partout :</b> sur GitHub, <a href="https://github.com/settings/apps/authorizations">Settings, Applications, Authorized GitHub Apps</a>, puis « Revoke » à côté de ton app.</p>
+			<p><b>Tout supprimer :</b> supprime le repo <code>craftsync-worlds</code> (ses Settings, tout en bas), puis ton app (<a href="https://github.com/settings/apps">Developer settings, GitHub Apps</a>, ton app, Advanced, Delete).</p>
+		</section>
+
+		<section class="gui" id="aide" aria-labelledby="aide-titre">
+			<h2 id="aide-titre">Si quelque chose coince</h2>
+			<p><b>« Ton app GitHub ne voit pas de repo privé nommé craftsync-worlds » :</b> il manque l'étape 1 ou l'étape 4. Vérifie que le repo existe, qu'il est privé, et que l'app y est installée.</p>
+			<p><b>« Ton app GitHub est installée sur tous tes repos » :</b> sur la page de ton app, « Install App », la roue dentée à côté de ton compte, « Only select repositories », garde seulement <code>craftsync-worlds</code>, « Save ».</p>
+			<p><b>« Name has already been taken » en créant l'app :</b> change la fin du nom et crée-la. Pour l'étape 4, passe ensuite par « Install App » sur sa page : le bouton du jeu cherche le premier nom.</p>
+			<p><b>Toujours bloqué ?</b> <a href="https://github.com/vassilidev/CraftSync/issues">Ouvre une issue</a> en disant à quelle étape, et ce que le jeu affiche.</p>
+		</section>
+	</main>
+</div>
+
+<footer class="footer">
+	<p>CraftSync, par vassilidev. Code sous licence MIT.</p>
+	<p>Pas un produit officiel Minecraft. Ni approuvé par Mojang ou Microsoft, ni associé à eux.</p>
+</footer>
+</body>
+</html>
