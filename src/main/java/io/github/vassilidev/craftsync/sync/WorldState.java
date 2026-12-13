@@ -2,7 +2,9 @@ package io.github.vassilidev.craftsync.sync;
 
 import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
+import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
+import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -30,6 +32,7 @@ public final class WorldState {
 	static volatile Supplier<@Nullable String> account = () -> null;
 	// Branches this game folder wrote a state for, set by Sync: a map can't write there, so a state it ships can't pass for one.
 	static volatile @Nullable Path known;
+	private static final Type VERSIONS = new TypeToken<Map<String, String>>() {}.getType();
 
 	String branch;
 	String name;
@@ -98,15 +101,33 @@ public final class WorldState {
 	 * Called once the repository's {@code head} for the world is known. A state this game folder didn't write (shipped with a
 	 * downloaded map, whatever account it names, or written before 0.2.8) is only trusted if this repository has its
 	 * branch. Otherwise it came from someone else's, and is marked so that it reads as not synced. Returns false then.
+	 * A trusted one stays foreign (see {@link #foreign}) until the game writes it.
 	 */
 	static boolean claim(Path world, WorldState state, @Nullable ObjectId head) throws IOException {
 		if (head != null || isKnown(state.branch)) {
-			remember(state.branch);
 			return true;
 		}
 		state.accountId = OTHER;
 		state.save(world);
 		return false;
+	}
+
+	/**
+	 * Not written by this game folder: a world copied from another one, or a map made from a zip of the player's world. Its
+	 * changes are never taken as this computer's own progress: the player chooses, as when both sides changed.
+	 */
+	static boolean foreign(WorldState state) throws IOException {
+		return !isKnown(state.branch);
+	}
+
+	/** The folder holds an older state than the one the game last wrote in it: a backup put back. */
+	static boolean putBack(Path world, WorldState state) throws IOException {
+		String last = versions().get(key(world));
+		return last != null && !last.equals(state.commit);
+	}
+
+	private static String key(Path world) {
+		return world.toAbsolutePath().normalize().toString();
 	}
 
 	public static boolean isSynced(Path world) {
@@ -150,7 +171,47 @@ public final class WorldState {
 		Files.move(tmp, world.resolve(FILE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 		if (!OTHER.equals(accountId)) {
 			remember(branch);
+			if (commit != null) {
+				recordVersion(world, commit);
+			}
 		}
+	}
+
+	/**
+	 * The version each world folder last held, kept beside {@link #known}, outside the worlds: a folder whose state names an
+	 * older one was put back from outside the game.
+	 */
+	private static Map<String, String> versions() throws IOException {
+		Path file = versionsFile();
+		if (file == null || !Files.exists(file)) {
+			return new TreeMap<>();
+		}
+		try {
+			Map<String, String> read = Json.GSON.fromJson(Files.readString(file), VERSIONS);
+			return read == null ? new TreeMap<>() : new TreeMap<>(read);
+		} catch (RuntimeException e) {
+			LOG.warn("Ignoring unreadable {}", file, e);
+			return new TreeMap<>();
+		}
+	}
+
+	private static void recordVersion(Path world, String commit) throws IOException {
+		Path file = versionsFile();
+		Map<String, String> versions = versions();
+		if (file == null || commit.equals(versions.get(key(world)))) {
+			return;
+		}
+		versions.keySet().removeIf(folder -> !Files.isDirectory(Path.of(folder)));
+		versions.put(key(world), commit);
+		Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+		Files.createDirectories(file.getParent());
+		Files.writeString(tmp, Json.GSON.toJson(versions));
+		Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+	}
+
+	private static @Nullable Path versionsFile() {
+		Path file = known;
+		return file == null ? null : file.resolveSibling("versions.json");
 	}
 
 	private static boolean isKnown(String branch) throws IOException {

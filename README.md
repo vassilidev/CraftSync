@@ -126,7 +126,9 @@ On your computer too: CraftSync keeps a copy of the last version of each synced 
 <summary><b>Can I roll back to an older version?</b></summary>
 <br>
 
-The last 10 sessions are kept in the repository history. There's no in-game button for it yet, so for now it's done from GitHub.
+Yes, from the game. In the CraftSync menu, the clock next to a synced world lists its last sessions online: pick one and click "Bring back". It becomes the latest version on every computer, and the one it replaces stays in the list, so you can always come back to it.
+
+Put a backup back in the world folder yourself? CraftSync notices it's older than the last version it had, and asks which one you continue instead of replacing it.
 </details>
 
 <details>
@@ -149,7 +151,7 @@ The last 10 sessions are kept in the repository history. There's no in-game butt
 Requires Java 25. To skip the in-game setup in your own builds, put your GitHub app's Client ID in a git-ignored `local.properties`:
 
 ```properties
-github_client_id=Ov23li...
+github_client_id=Iv23li...
 ```
 
 ## 📄 License

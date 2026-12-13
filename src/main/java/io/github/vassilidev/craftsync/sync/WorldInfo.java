@@ -1,10 +1,14 @@
 package io.github.vassilidev.craftsync.sync;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-/** Stored next to each version online: who played it, on which computer, when, and whether the game is still open there. */
-public record WorldInfo(String name, String host, String pc, long time, boolean open) {
+/**
+ * Stored next to each version online: who played it, on which computer, when, and whether the game is still open there.
+ * Also the game that saved it: its data version (0 before 0.3.5) and the mods that add blocks, items or creatures to it.
+ */
+public record WorldInfo(String name, String host, String pc, long time, boolean open, int dataVersion, @Nullable List<String> mods) {
 	static final String FILE = "craftsync.json";
 
 	/** Null when the file is broken or incomplete: it comes from the repository, so it is never trusted to be well formed. */
@@ -15,5 +19,10 @@ public record WorldInfo(String name, String host, String pc, long time, boolean 
 		} catch (RuntimeException e) {
 			return null;
 		}
+	}
+
+	/** Content mods of that game missing from this one: opening the world here would erase what they added. */
+	public List<String> missingMods(List<String> here) {
+		return mods == null ? List.of() : mods.stream().filter(mod -> !here.contains(mod)).toList();
 	}
 }

@@ -245,8 +245,12 @@ final class GitStore {
 			}
 		}
 		long start = System.currentTimeMillis();
+		Message previous = Activity.current();
+		Activity.set(new Message("craftsync.activity.gc"));
 		try (Git git = new Git(repo)) {
 			git.gc().call();
+		} finally {
+			Activity.set(previous);
 		}
 		LOG.info("Local cache indexed in {} ms", System.currentTimeMillis() - start);
 	}
@@ -310,6 +314,21 @@ final class GitStore {
 		}
 	}
 
+	/** The info of a version already in the local cache, without the network; null when it isn't there. */
+	@Nullable WorldInfo localInfo(ObjectId id) {
+		try {
+			if (!repo().getObjectDatabase().has(id)) {
+				return null;
+			}
+			try (RevWalk walk = new RevWalk(repo())) {
+				return readInfo(walk.parseCommit(id));
+			}
+		} catch (Exception e) {
+			LOG.debug("No local info for {}", id.name(), e);
+			return null;
+		}
+	}
+
 	void copyBlob(ObjectId id, Path out) throws Exception {
 		Files.createDirectories(out.getParent());
 		try (OutputStream os = Files.newOutputStream(out)) {
@@ -349,9 +368,13 @@ final class GitStore {
 		if (Files.exists(stamp) && System.currentTimeMillis() - Files.getLastModifiedTime(stamp).toMillis() < GC_EVERY_MS) {
 			return;
 		}
+		// Shown like any other task: on a big cache it takes a while, and the next check waits for it.
+		Activity.set(new Message("craftsync.activity.gc"));
 		try (Git git = new Git(repo())) {
 			// Not now: another game open on this folder may have just written objects no branch points to yet.
 			git.gc().setExpire(Instant.now().minus(1, ChronoUnit.HOURS)).call();
+		} finally {
+			Activity.clear();
 		}
 		Files.writeString(stamp, "");
 	}

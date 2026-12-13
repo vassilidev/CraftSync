@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.PopupScreen;
@@ -139,48 +140,82 @@ final class SyncFlows {
 		WorldState state = WorldState.of(world);
 		WorldInfo info = check.info();
 		String host = info != null ? info.host() : "?";
-		Component downloading = Component.translatable("craftsync.activity.download", state.name());
+		Sync.Plan plan = check.plan();
 
-		Runnable proceed = switch (check.plan()) {
+		Runnable proceed = switch (plan) {
 			case PLAY -> open;
-			case DOWNLOAD -> () -> runTask(parent, downloading, () -> SYNC.download(world, check.head()), open, playLocal);
-			case CONFLICT -> () -> {
-				String when = info != null ? date(info.time()) : "?";
-				String levelId = world.getFileName().toString();
-				// Whichever version loses is kept as its own world: nothing is ever thrown away. Made once, even on retry.
-				AtomicBoolean copied = new AtomicBoolean();
-				mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.conflict.title", state.name()))
-					.setWidth(420)
-					.addMessage(Component.translatable("craftsync.conflict.message", host, when))
-					.addButton(Component.translatable("craftsync.conflict.local"), p -> runTask(parent,
-						Component.translatable("craftsync.activity.upload", state.name()), () -> {
-							if (!copied.get()) {
-								copyRemote(levelId, check.head(), copyName(state.name(), host));
-								copied.set(true);
-							}
-							SYNC.uploadClosedWorld(world, check.head());
-						}, open, playLocal))
-					.addButton(Component.translatable("craftsync.conflict.remote", host), p -> runTask(parent, downloading, () -> {
-							if (!copied.get()) {
-								copyWorld(levelId, copyName(state.name(), SYNC.host()));
-								copied.set(true);
-							}
-							SYNC.download(world, check.head());
-						}, open, playLocal))
-					.build());
-			};
+			case DOWNLOAD -> () -> runTask(parent, Component.translatable("craftsync.activity.download", state.name()),
+				() -> SYNC.download(world, check.head()), open, playLocal);
+			case CONFLICT, OLDER -> () -> choose(parent, world, check, open, playLocal);
 		};
 
 		// Only when opening to play: playing in parallel is what splits a world in two.
-		if (playLocal != null && info != null && SYNC.openElsewhere(info)) {
-			mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name(), host))
+		Runnable elsewhere = playLocal == null || info == null || !SYNC.openElsewhere(info) ? proceed
+			: () -> mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.open_elsewhere.title", state.name(), host))
 				.addMessage(Component.translatable("craftsync.open_elsewhere.message"))
 				.addButton(Component.translatable("craftsync.open_elsewhere.play"), p -> proceed.run())
 				.addButton(CommonComponents.GUI_CANCEL, p -> mc.gui.setScreen(parent))
 				.build());
+
+		// The version that will be played needs mods this game doesn't have: the game would drop what they added.
+		Sync.Here here = CraftSyncClient.HERE.get();
+		List<String> missing = playLocal == null || info == null || plan == Sync.Plan.CONFLICT || plan == Sync.Plan.OLDER
+			? List.of() : info.missingMods(here.mods());
+		Runnable mods = missing.isEmpty() ? elsewhere
+			: () -> mc.gui.setScreen(new PopupScreen.Builder(parent, Component.translatable("craftsync.missing_mods.title", state.name()))
+				.setWidth(360)
+				.addMessage(Component.translatable("craftsync.missing_mods.message", host, String.join(", ", missing)))
+				.addButton(Component.translatable("craftsync.missing_mods.open"), p -> elsewhere.run())
+				.addButton(CommonComponents.GUI_BACK, p -> mc.gui.setScreen(parent))
+				.build());
+
+		if (plan == Sync.Plan.DOWNLOAD && info != null && info.dataVersion() > here.dataVersion()) {
+			// Saved by a newer Minecraft: an older one could break it. It stays online for when this one is updated.
+			PopupScreen.Builder popup = new PopupScreen.Builder(parent, Component.translatable("craftsync.newer_game.title", state.name()))
+				.setWidth(360)
+				.addMessage(Component.translatable("craftsync.newer_game.message", host));
+			if (playLocal != null) {
+				popup.addButton(Component.translatable("craftsync.play_local"), p -> playLocal.run());
+			}
+			mc.gui.setScreen(popup.addButton(CommonComponents.GUI_BACK, p -> mc.gui.setScreen(parent)).build());
 		} else {
-			proceed.run();
+			mods.run();
 		}
+	}
+
+	/**
+	 * Both sides changed, or the folder holds an older version than the one this computer last had: the player picks which
+	 * one goes on. Whichever loses is kept as its own world: nothing is ever thrown away.
+	 */
+	private static void choose(Screen parent, Path world, Sync.Check check, Runnable open, @Nullable Runnable playLocal) {
+		WorldState state = WorldState.of(world);
+		WorldInfo info = check.info();
+		String host = info != null ? info.host() : "?";
+		String when = info != null ? date(info.time()) : "?";
+		String levelId = world.getFileName().toString();
+		boolean older = check.plan() == Sync.Plan.OLDER;
+		// Made once, even on retry.
+		AtomicBoolean copied = new AtomicBoolean();
+		Minecraft.getInstance().gui.setScreen(new PopupScreen.Builder(parent, Component.translatable(older ? "craftsync.older.title" : "craftsync.conflict.title", state.name()))
+			.setWidth(420)
+			.addMessage(Component.translatable(older ? "craftsync.older.message" : "craftsync.conflict.message", host, when))
+			.addButton(Component.translatable(older ? "craftsync.older.keep" : "craftsync.conflict.local"), p -> runTask(parent,
+				Component.translatable("craftsync.activity.upload", state.name()), () -> {
+					if (!copied.get()) {
+						copyRemote(levelId, check.head(), copyName(state.name(), host));
+						copied.set(true);
+					}
+					SYNC.uploadClosedWorld(world, check.head());
+				}, open, playLocal))
+			.addButton(Component.translatable(older ? "craftsync.older.latest" : "craftsync.conflict.remote", host), p -> runTask(parent,
+				Component.translatable("craftsync.activity.download", state.name()), () -> {
+					if (!copied.get()) {
+						copyWorld(levelId, copyName(state.name(), SYNC.host()));
+						copied.set(true);
+					}
+					SYNC.download(world, check.head());
+				}, open, playLocal))
+			.build());
 	}
 
 	/** "Upload" in the world list: this computer's version goes to GitHub, but never over a newer one. */
@@ -210,7 +245,7 @@ final class SyncFlows {
 						.addButton(CommonComponents.GUI_BACK, p -> Minecraft.getInstance().gui.setScreen(back))
 						.build());
 				}
-				case CONFLICT -> resolve(back, world, check, done, null);
+				case CONFLICT, OLDER -> resolve(back, world, check, done, null);
 			}
 		});
 	}

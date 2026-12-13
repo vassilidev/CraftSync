@@ -26,7 +26,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.loader.api.FabricLoader;
 import org.eclipse.jgit.transport.CredentialsProvider;
@@ -41,7 +44,7 @@ public final class Account {
 		+ " updateRefs(input: {repositoryId: $repo, refUpdates: [{name: $ref, beforeOid: $before, afterOid: $after, force: true}]})"
 		+ " { clientMutationId } }";
 
-	// Outside the game folder: modpack exports often include config/, and the token opens every repository of the account.
+	// Outside the game folder: modpack exports often include config/, and the token opens the worlds repository.
 	private static final Path FILE = dataDir().resolve("account.json");
 	private static final Path OLD_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync.json");
 	private static final Path CLIENT_ID_FILE = FabricLoader.getInstance().getConfigDir().resolve("craftsync-client-id.txt");
@@ -69,6 +72,8 @@ public final class Account {
 
 	public record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
 
+	// A login CraftSync no longer accepts, dropped at startup: said once to the player.
+	private static volatile boolean dropped;
 	private static volatile @Nullable Saved current = load();
 
 	/** The worlds repository, as the sync engine sees it. */
@@ -100,17 +105,27 @@ public final class Account {
 		}
 
 		@Override
-		public boolean pruneHistory(String branch, int keep) throws IOException {
-			return Account.pruneHistory(branch, keep);
+		public boolean pruneHistory(String branch, int keep, int max) throws IOException {
+			return Account.pruneHistory(branch, keep, max);
 		}
 
 		@Override
-		public byte @Nullable [] readFile(String branch, String path) throws IOException {
-			return Account.readFile(branch, path);
+		public List<Commit> history(String branch, int max) throws IOException {
+			return Account.history(branch, max);
 		}
 
 		@Override
-		public SyncException refused(@Nullable CredentialsProvider used) {
+		public @Nullable String restore(String branch, String version, String head, byte[] info, String message) throws IOException {
+			return Account.restore(branch, version, head, info, message);
+		}
+
+		@Override
+		public byte @Nullable [] readFile(String ref, String path) throws IOException {
+			return Account.readFile(ref, path);
+		}
+
+		@Override
+		public IOException refused(@Nullable CredentialsProvider used) {
 			return expired(used instanceof Token token ? token.token : null);
 		}
 	};
@@ -179,38 +194,34 @@ public final class Account {
 		return new Saved(o.get("access_token").getAsString(), login, id, refresh, expires);
 	}
 
-	/** A GitHub App, whose Client ID starts with Iv, is installed on the worlds repository alone: its token reaches nothing else. */
-	public static boolean isApp() {
-		return clientId().startsWith("Iv");
-	}
-
 	/** Only for a Client ID pasted in game: a build with its own keeps it. */
 	public static boolean canChangeClientId() {
 		return builtInClientId().isBlank();
-	}
-
-	public static void forgetClientId() throws IOException {
-		Files.deleteIfExists(CLIENT_ID_FILE);
 	}
 
 	public static boolean hasClientId() {
 		return !clientId().isBlank();
 	}
 
-	/** GitHub's Client ID formats only: the setup screen picks it up from the clipboard, which may hold a password. */
+	/**
+	 * A GitHub App's Client ID, the only kind accepted: the app is installed on the worlds repository alone, so its token
+	 * reaches nothing else. Checked on what the setup screen picks up from the clipboard too, which may hold a password.
+	 */
 	public static boolean looksLikeClientId(String value) {
-		return value.strip().matches("[OI]v23li[A-Za-z0-9]{14}|Iv1\\.[0-9a-f]{16}|[0-9a-f]{20}");
+		return value.strip().matches("Iv23li[A-Za-z0-9]{14}|Iv1\\.[0-9a-f]{16}");
 	}
 
 	public static void setClientId(String value) throws IOException {
 		Files.writeString(CLIENT_ID_FILE, value.strip());
 	}
 
+	/** A build's own Client ID, if it is a GitHub App's: otherwise the player sets one up like everyone. */
 	private static String builtInClientId() {
-		return FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
+		String builtIn = FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
 			.map(mod -> mod.getMetadata().getCustomValue("craftsync:client_id"))
 			.map(value -> value.getAsString())
 			.orElse("");
+		return looksLikeClientId(builtIn) ? builtIn.strip() : "";
 	}
 
 	private static String clientId() {
@@ -218,6 +229,11 @@ public final class Account {
 		if (!builtIn.isBlank()) {
 			return builtIn;
 		}
+		String pasted = pastedClientId();
+		return looksLikeClientId(pasted) ? pasted : "";
+	}
+
+	private static String pastedClientId() {
 		try {
 			return Files.exists(CLIENT_ID_FILE) ? Files.readString(CLIENT_ID_FILE).strip() : "";
 		} catch (IOException e) {
@@ -226,7 +242,7 @@ public final class Account {
 	}
 
 	public static DeviceCode startLogin() throws IOException {
-		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId()) + (isApp() ? "" : "&scope=repo")), HttpResponse.BodyHandlers.ofString());
+		HttpResponse<String> response = send(formRequest("https://github.com/login/device/code", "client_id=" + enc(clientId())), HttpResponse.BodyHandlers.ofString());
 		JsonObject o = parseObject(response.body());
 		String error = o != null && o.has("error") ? o.get("error").getAsString() : null;
 		// GitHub answers 404 to an unknown id. Only then, or without device flow, drop a pasted id so the setup guide shows
@@ -279,10 +295,15 @@ public final class Account {
 	}
 
 	/**
-	 * Run once at startup, off the game thread: picks up a renamed account, the id of a login saved before 0.2.5, and an app
-	 * opened to more than the worlds repository since the login, which logs out. Returns why, then, for the player.
+	 * Run once at startup, off the game thread: picks up a renamed account and the id of a login saved before 0.2.5. Logs out
+	 * when the login can't be used safely (see {@link #unsafe}): a public repository would show anyone the worlds and the
+	 * names of the player's computers. Returns why, then, for the player.
 	 */
 	public static @Nullable Message refresh() {
+		if (dropped) {
+			dropped = false;
+			return new Message("craftsync.login.app_required");
+		}
 		Saved saved = current;
 		if (saved == null) {
 			return null;
@@ -291,10 +312,10 @@ public final class Account {
 			saved = saved();
 			JsonObject user = api(saved.token(), "GET", "/user", null);
 			Saved now = new Saved(saved.token(), user.get("login").getAsString(), user.get("id").getAsLong(), saved.refresh(), saved.expires());
-			Message tooBroad = isApp() ? tooBroad(now.token(), now.login()) : null;
-			if (tooBroad != null) {
-				expired(now.token());
-				return tooBroad;
+			Message unsafe = unsafe(now.token(), now.login());
+			if (unsafe != null) {
+				logout();
+				return unsafe;
 			}
 			if (!now.equals(saved) && current == saved) {
 				save(now);
@@ -311,9 +332,9 @@ public final class Account {
 		current = null;
 	}
 
-	private static byte @Nullable [] readFile(String branch, String path) throws IOException {
+	private static byte @Nullable [] readFile(String ref, String path) throws IOException {
 		Saved saved = saved();
-		HttpRequest request = request(saved.token(), "/repos/" + saved.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(branch))
+		HttpRequest request = request(saved.token(), "/repos/" + saved.login() + "/" + REPO_NAME + "/contents/" + path + "?ref=" + enc(ref))
 			.header("Accept", "application/vnd.github.raw")
 			.GET()
 			.build();
@@ -325,13 +346,16 @@ public final class Account {
 		return response.body();
 	}
 
-	/** Keeps only the last {@code keep} commits of a world: each one is a full restore point, older ones just eat space. Returns true if the branch was rewritten. */
-	private static boolean pruneHistory(String branch, int keep) throws IOException {
+	/**
+	 * Keeps only the last {@code keep} commits of a world once it has more than {@code max}: each one is a full restore point,
+	 * older ones just eat space. Returns true if the branch was rewritten.
+	 */
+	private static boolean pruneHistory(String branch, int keep, int max) throws IOException {
 		Saved saved = saved();
 		String token = saved.token();
 		String repo = "/repos/" + saved.login() + "/" + REPO_NAME;
-		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (keep + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
-		if (commits.size() <= keep) {
+		JsonArray commits = call(token, "GET", repo + "/commits?per_page=" + (max + 1) + "&sha=" + enc(branch), null).getAsJsonArray();
+		if (commits.size() <= max) {
 			return false;
 		}
 		String parent = null;
@@ -340,6 +364,9 @@ public final class Account {
 			JsonObject body = new JsonObject();
 			body.addProperty("message", old.get("message").getAsString());
 			body.addProperty("tree", old.getAsJsonObject("tree").get("sha").getAsString());
+			// Their dates too: the list of versions shows them.
+			body.add("author", old.get("author"));
+			body.add("committer", old.get("committer"));
 			JsonArray parents = new JsonArray();
 			if (parent != null) {
 				parents.add(parent);
@@ -347,50 +374,94 @@ public final class Account {
 			body.add("parents", parents);
 			parent = call(token, "POST", repo + "/git/commits", body).getAsJsonObject().get("sha").getAsString();
 		}
+		if (!moveBranch(token, repo, branch, commits.get(0).getAsJsonObject().get("sha").getAsString(), parent)) {
+			// Most often another computer pushed meanwhile: the branch stays as it is, nothing is lost.
+			LOG.info("History cleanup of {} skipped", branch);
+			return false;
+		}
+		return true;
+	}
+
+	private static List<Storage.Commit> history(String branch, int max) throws IOException {
+		Saved saved = saved();
+		String repo = "/repos/" + saved.login() + "/" + REPO_NAME;
+		List<Storage.Commit> history = new ArrayList<>();
+		for (JsonElement element : call(saved.token(), "GET", repo + "/commits?per_page=" + max + "&sha=" + enc(branch), null).getAsJsonArray()) {
+			JsonObject commit = element.getAsJsonObject();
+			JsonObject details = commit.getAsJsonObject("commit");
+			long time = Instant.parse(details.getAsJsonObject("committer").get("date").getAsString()).toEpochMilli();
+			history.add(new Storage.Commit(commit.get("sha").getAsString(), time, details.get("message").getAsString()));
+		}
+		return history;
+	}
+
+	/** Made by GitHub from the old version's tree, which it already has: nothing of the world is downloaded or sent. */
+	private static @Nullable String restore(String branch, String version, String head, byte[] info, String message) throws IOException {
+		Saved saved = saved();
+		String token = saved.token();
+		String repo = "/repos/" + saved.login() + "/" + REPO_NAME;
+		JsonObject entry = new JsonObject();
+		entry.addProperty("path", "craftsync.json");
+		entry.addProperty("mode", "100644");
+		entry.addProperty("type", "blob");
+		entry.addProperty("content", new String(info, StandardCharsets.UTF_8));
+		JsonArray entries = new JsonArray();
+		entries.add(entry);
+		JsonObject tree = new JsonObject();
+		tree.addProperty("base_tree", api(token, "GET", repo + "/git/commits/" + version, null).getAsJsonObject("tree").get("sha").getAsString());
+		tree.add("tree", entries);
+		JsonObject commit = new JsonObject();
+		commit.addProperty("message", message);
+		commit.addProperty("tree", api(token, "POST", repo + "/git/trees", tree).get("sha").getAsString());
+		JsonArray parents = new JsonArray();
+		parents.add(head);
+		commit.add("parents", parents);
+		String restored = api(token, "POST", repo + "/git/commits", commit).get("sha").getAsString();
+		return moveBranch(token, repo, branch, head, restored) ? restored : null;
+	}
+
+	/** False when the branch no longer points at {@code before}: another computer pushed meanwhile. */
+	private static boolean moveBranch(String token, String repo, String branch, String before, String after) throws IOException {
 		JsonObject variables = new JsonObject();
 		variables.addProperty("repo", api(token, "GET", repo, null).get("node_id").getAsString());
 		variables.addProperty("ref", "refs/heads/" + branch);
-		variables.addProperty("before", commits.get(0).getAsJsonObject().get("sha").getAsString());
-		variables.addProperty("after", parent);
+		variables.addProperty("before", before);
+		variables.addProperty("after", after);
 		JsonObject query = new JsonObject();
 		query.addProperty("query", MOVE_REF);
 		query.add("variables", variables);
 		JsonObject reply = api(token, "POST", "/graphql", query);
 		if (reply.has("errors")) {
-			// Most often another computer pushed meanwhile: the branch stays as it is, nothing is lost.
-			LOG.info("History cleanup of {} skipped: {}", branch, reply.get("errors"));
+			LOG.info("Branch {} not moved: {}", branch, reply.get("errors"));
 			return false;
 		}
 		return true;
 	}
 
 	private static void ensureRepo(String token, String login) throws IOException {
-		HttpResponse<String> repo = send(request(token, "/repos/" + login + "/" + REPO_NAME).GET().build(), HttpResponse.BodyHandlers.ofString());
-		if (repo.statusCode() == 404 && isApp()) {
-			// The app only sees the repositories it is installed on, and can't create one: the setup guide has the player do it.
-			throw new SyncException(new Message("craftsync.login.no_repo", REPO_NAME), SyncException.Next.RETRY);
+		Message unsafe = unsafe(token, login);
+		if (unsafe != null) {
+			throw new SyncException(unsafe, SyncException.Next.RETRY);
 		}
+		addReadmeIfEmpty(token, "/repos/" + login + "/" + REPO_NAME);
+	}
+
+	/**
+	 * Why this login can't be used, or null: the app can't see the worlds repository, the repository is public, or the app
+	 * reaches more than its files.
+	 */
+	private static @Nullable Message unsafe(String token, String login) throws IOException {
+		HttpResponse<String> repo = send(request(token, "/repos/" + login + "/" + REPO_NAME).GET().build(), HttpResponse.BodyHandlers.ofString());
 		if (repo.statusCode() == 404) {
-			JsonObject body = new JsonObject();
-			body.addProperty("name", REPO_NAME);
-			body.addProperty("private", true);
-			body.addProperty("auto_init", true);
-			body.addProperty("description", "Minecraft worlds synced by CraftSync");
-			api(token, "POST", "/user/repos", body);
-			return;
+			// The app only sees the repositories it is installed on, and can't create one: the setup guide has the player do it.
+			return new Message("craftsync.login.no_repo", REPO_NAME);
 		}
 		check(repo.statusCode(), REPO_NAME, token);
 		JsonObject existing = parseObject(repo.body());
 		if (existing == null || !existing.has("private") || !existing.get("private").getAsBoolean()) {
-			throw new SyncException(new Message("craftsync.login.repo_public", REPO_NAME), SyncException.Next.RETRY);
+			return new Message("craftsync.login.repo_public", REPO_NAME);
 		}
-		if (isApp()) {
-			Message tooBroad = tooBroad(token, login);
-			if (tooBroad != null) {
-				throw new SyncException(tooBroad, SyncException.Next.RETRY);
-			}
-			addReadmeIfEmpty(token, "/repos/" + login + "/" + REPO_NAME);
-		}
+		return tooBroad(token, login);
 	}
 
 	/** The app's token reaches every repository it is installed on, with all its permissions: only the files of the worlds repository are accepted. */
@@ -488,11 +559,22 @@ public final class Account {
 		}
 	}
 
-	/** Forgets a token GitHub no longer accepts, so the menu offers to log in again. */
-	private static SyncException expired(@Nullable String token) {
+	/**
+	 * Forgets a token GitHub no longer accepts, so the menu offers to log in again. Not on a refusal GitHub doesn't confirm,
+	 * nor when another game on this computer renewed the login meanwhile: then the request only has to be made again.
+	 */
+	private static IOException expired(@Nullable String token) {
 		Saved saved = current;
 		// A late reply to a request sent with an older token must not log out a login made since.
 		if (saved != null && (token == null || saved.token().equals(token))) {
+			Saved disk = read();
+			if (disk != null && !disk.token().equals(saved.token())) {
+				current = disk;
+				return new IOException("The login was renewed by another game meanwhile");
+			}
+			if (token != null && !refusedAgain(token)) {
+				return new IOException("GitHub refused the login once, but not when asked again");
+			}
 			current = null;
 			try {
 				Files.deleteIfExists(FILE);
@@ -501,6 +583,16 @@ public final class Account {
 			}
 		}
 		return new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
+	}
+
+	/** Asks GitHub once more who the token belongs to: only a second refusal is taken as the login being gone. */
+	private static boolean refusedAgain(String token) {
+		try {
+			return send(request(token, "/user").GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 401;
+		} catch (IOException e) {
+			// No answer says nothing about the login.
+			return false;
+		}
 	}
 
 	private static void sleep(int seconds) throws InterruptedIOException {
@@ -563,7 +655,20 @@ public final class Account {
 		} catch (IOException | RuntimeException e) {
 			LOG.warn("Ignoring unreadable {}", OLD_FILE, e);
 		}
-		return read();
+		Saved saved = read();
+		if (saved != null && saved.token().startsWith("gho_")) {
+			// Made before 0.3.5 with an OAuth app (GitHub's gho_ tokens), which reaches every repository of the account. Told
+			// by the token, not by this game folder's Client ID: the login is shared by every game folder of the computer.
+			LOG.info("Removing a login made with an OAuth app: CraftSync only uses a GitHub App now");
+			dropped = true;
+			try {
+				Files.deleteIfExists(FILE);
+			} catch (IOException e) {
+				LOG.warn("Could not delete {}", FILE, e);
+			}
+			return null;
+		}
+		return saved;
 	}
 
 	private static @Nullable Saved read() {

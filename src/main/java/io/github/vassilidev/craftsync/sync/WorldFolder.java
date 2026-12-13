@@ -2,6 +2,7 @@ package io.github.vassilidev.craftsync.sync;
 
 import static io.github.vassilidev.craftsync.CraftSync.LOG;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.AccessDeniedException;
@@ -35,27 +36,41 @@ public final class WorldFolder {
 
 	private WorldFolder() {}
 
+	/** Never synced: the game's lock, CraftSync's own files at the top of the world, and the caches below. */
 	static boolean excluded(String path) {
-		String name = path.substring(path.lastIndexOf('/') + 1);
 		// Lower-cased: on Mac and Windows CRAFTSYNC.LOCAL.JSON is the same file as craftsync.local.json.
 		String lower = path.toLowerCase(Locale.ROOT);
-		return lower.equals("session.lock")
-			|| lower.equals(WorldInfo.FILE)
-			|| lower.startsWith(WorldState.FILE)
-			|| name.startsWith("DistantHorizons")
-			|| name.equals(".DS_Store");
+		if (lower.equals("session.lock") || lower.equals(WorldInfo.FILE) || lower.startsWith(WorldState.FILE)) {
+			return true;
+		}
+		// Any folder on the way counts: a cache folder is left out with everything in it.
+		for (String name : path.split("/")) {
+			if (name.startsWith("DistantHorizons") || name.equals(".DS_Store")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** {@link #stat} of every file that is synced. */
 	static Map<String, long[]> scan(Path world) throws IOException {
 		recover(world);
 		Map<String, long[]> files = new TreeMap<>();
-		Files.walkFileTree(world, new SimpleFileVisitor<>() {
-			// A link inside is refused, never skipped: what it holds would count as deleted on the other computers. The world folder itself may be one.
+		// The world folder itself may be a link, to a bigger disk most often: Java would only see the link.
+		Path root = world.toRealPath();
+		boolean windows = File.separatorChar == '\\';
+		Files.walkFileTree(root, new SimpleFileVisitor<>() {
+			// A link inside is refused, never skipped: what it holds would count as deleted on the other computers.
 			@Override
 			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-				String path = world.relativize(dir).toString().replace('\\', '/');
-				if (attrs.isOther() && !dir.equals(world) && !excluded(path) && isLink(dir)) {
+				if (dir.equals(root)) {
+					return FileVisitResult.CONTINUE;
+				}
+				String path = root.relativize(dir).toString().replace('\\', '/');
+				if (excluded(path)) {
+					return FileVisitResult.SKIP_SUBTREE;
+				}
+				if (attrs.isOther() && isLink(dir)) {
 					throw new SyncException(new Message("craftsync.error.link", path), SyncException.Next.RETRY);
 				}
 				return FileVisitResult.CONTINUE;
@@ -63,15 +78,19 @@ public final class WorldFolder {
 
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-				String path = world.relativize(file).toString().replace('\\', '/');
+				String path = root.relativize(file).toString().replace('\\', '/');
 				if (excluded(path)) {
 					return FileVisitResult.CONTINUE;
 				}
 				if (attrs.isSymbolicLink()) {
 					throw new SyncException(new Message("craftsync.error.link", path), SyncException.Next.RETRY);
 				}
-				if (attrs.isRegularFile()) {
+				if (attrs.isRegularFile() || windows && attrs.isOther() && !isLink(file)) {
+					// On Windows "other" is also a deduplicated or cloud file, read like any other.
 					files.put(path, stat(attrs));
+				} else if (attrs.isOther()) {
+					// A pipe or a device: reading it would hang, leaving it out would delete it on the other computers.
+					throw new SyncException(new Message("craftsync.error.special_file", path), SyncException.Next.RETRY);
 				}
 				return FileVisitResult.CONTINUE;
 			}

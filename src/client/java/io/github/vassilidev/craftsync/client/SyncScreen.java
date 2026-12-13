@@ -32,6 +32,7 @@ import net.minecraft.client.gui.components.ImageWidget;
 import net.minecraft.client.gui.components.MultiLineTextWidget;
 import net.minecraft.client.gui.components.PopupScreen;
 import net.minecraft.client.gui.components.ScrollableLayout;
+import net.minecraft.client.gui.components.SpriteIconButton;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.layouts.GridLayout;
@@ -154,10 +155,6 @@ final class SyncScreen extends Screen {
 			loadWorlds();
 			return;
 		}
-		if (!Account.isApp() && Account.canChangeClientId()) {
-			column.addChild(paragraph(Component.translatable("craftsync.safer.notice").withStyle(ChatFormatting.GOLD), true));
-			column.addChild(Button.builder(Component.translatable("craftsync.safer.switch"), b -> switchToApp()).width(220).build());
-		}
 		GridLayout grid = new GridLayout().columnSpacing(8).rowSpacing(6);
 		grid.defaultCellSetting().alignVerticallyMiddle();
 		GridLayout.RowHelper rows = grid.createRowHelper(3);
@@ -218,6 +215,13 @@ final class SyncScreen extends Screen {
 			buttons.addChild(button("craftsync.send", 62, b -> SyncFlows.send(this, dir, this::refresh)));
 			buttons.addChild(button("craftsync.receive", 66, b -> SyncFlows.receive(this, dir, this::refresh)));
 			buttons.addChild(button("craftsync.stop", 52, b -> confirmStop(name, dir)));
+			if (state.uploaded()) {
+				buttons.addChild(SpriteIconButton.builder(Component.translatable("craftsync.history"), b -> minecraft.gui.setScreen(new HistoryScreen(this, dir, name)), true)
+					.sprite(CraftSyncClient.HISTORY, 16, 16)
+					.width(20)
+					.tooltip(Component.translatable("craftsync.history.tooltip"))
+					.build());
+			}
 		}
 		if (world.isLocked() || world.isDisabled()) {
 			buttons.visitWidgets(widget -> {
@@ -333,20 +337,9 @@ final class SyncScreen extends Screen {
 		minecraft.gui.setScreen(new LoginScreen(this));
 	}
 
-	/** An OAuth app's token reaches every repository: starting over with the setup guide replaces it with a GitHub App. */
-	private void switchToApp() {
-		try {
-			Account.logout();
-			Account.forgetClientId();
-		} catch (IOException e) {
-			LOG.warn("Could not reset the login", e);
-		}
-		rebuildWidgets();
-	}
-
 	/** The mod has no secret to revoke the login with: only the player can, on GitHub, so the popup takes them there. */
 	private void logout() {
-		URI revoke = URI.create(Account.isApp() ? "https://github.com/settings/apps/authorizations" : "https://github.com/settings/applications");
+		URI revoke = URI.create("https://github.com/settings/apps/authorizations");
 		try {
 			Account.logout();
 		} catch (IOException e) {
@@ -407,12 +400,13 @@ final class SyncScreen extends Screen {
 		}
 	}
 
-	/** The illustrated setup guide on the mod's website, in French for a game in French. */
+	/** The illustrated setup guide on the mod's website, in French for a game in French; the mod's page for a build without one. */
 	private URI tutorialPage() {
-		String home = FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
+		String language = minecraft.options.languageCode.startsWith("fr") ? "fr/" : "";
+		return URI.create(FabricLoader.getInstance().getModContainer(CraftSync.MOD_ID)
 			.flatMap(mod -> mod.getMetadata().getContact().get("homepage"))
-			.orElse("https://modrinth.com/mod/craftsync");
-		return URI.create(home + (minecraft.options.languageCode.startsWith("fr") ? "fr/" : "") + "setup.html");
+			.map(home -> (home.endsWith("/") ? home : home + "/") + language + "setup.html")
+			.orElse("https://modrinth.com/mod/craftsync"));
 	}
 
 	private static String enc(String value) {

@@ -29,6 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
@@ -42,17 +44,30 @@ import org.jspecify.annotations.Nullable;
 public final class Sync {
 	// GitHub as storage is a deliberate trade-off: region files are already compressed, so each session adds a copy of
 	// the ones it changed, GitHub frees the space of pruned versions only later, and it advises repositories under 1 to
-	// 5 GB. Keeping 10 versions bounds it; the README's FAQ tells players the sizes.
+	// 5 GB. Keeping 10 versions bounds it; the README's FAQ tells players the sizes. Pruning rewrites every commit, which
+	// costs a full download to a computer that comes back after GitHub dropped the old ones: it waits for 5 more.
 	private static final int KEEP = 10;
+	private static final int PRUNE_AT = KEEP + 5;
+	private static final String RESTORED = "↺";
 	private static final long OPEN_ELSEWHERE_MS = 15 * 60 * 1000;
 	// GitHub refuses a file over 100 MiB and a push over 2 GB: a bigger upload goes in parts of at most maxPush.
 	private static final long MAX_FILE = 100L << 20;
 	static long maxPush = 1_000_000_000L;
 
-	public enum Plan { PLAY, DOWNLOAD, CONFLICT }
+	/** OLDER: the folder holds an older version than the one this computer last had, put back from a backup most often. */
+	public enum Plan { PLAY, DOWNLOAD, CONFLICT, OLDER }
 
-	/** What opening a world needs first; {@code head} is the version online when there is one to download or choose. */
+	/**
+	 * What opening a world needs first; {@code head} is the version online when there is one to download or choose, and
+	 * {@code info} tells about the game that saved the latest version, when it is known without downloading it.
+	 */
 	public record Check(Plan plan, @Nullable RevCommit head, @Nullable WorldInfo info) {}
+
+	/** The game this is: written next to each version, so that another computer can tell before opening it. */
+	public record Here(int dataVersion, List<String> mods) {}
+
+	/** One version of a world online: one play session, or a version brought back. */
+	public record Version(String id, long time, String host, boolean restored) {}
 
 	public record RemoteWorld(String branch, WorldInfo info) {}
 
@@ -64,6 +79,7 @@ public final class Sync {
 	final Machine machine;
 	final Consumer<Message> notify;
 	private final Storage storage;
+	private final Supplier<Here> here;
 	final ExecutorService io = Executors.newSingleThreadExecutor(r -> {
 		Thread thread = new Thread(r, "CraftSync");
 		thread.setDaemon(true);
@@ -75,10 +91,11 @@ public final class Sync {
 	private volatile boolean finishing;
 
 	/** {@code home} holds the local cache; {@code notify} shows a message to the player from any thread. */
-	public Sync(Path home, Storage storage, Consumer<Message> notify) {
+	public Sync(Path home, Storage storage, Consumer<Message> notify, Supplier<Here> here) {
 		this.home = home;
 		this.storage = storage;
 		this.notify = notify;
+		this.here = here;
 		this.git = new GitStore(home, storage);
 		this.machine = new Machine(home);
 		WorldState.account = storage::accountId;
@@ -115,12 +132,24 @@ public final class Sync {
 	public Check check(Path world) throws Exception {
 		WorldState state = WorldState.of(world);
 		ObjectId head = git.remoteHead(state.branch);
+		boolean foreign = WorldState.foreign(state);
 		if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
 			// Not PLAY: the world just stopped being synced here, and every caller expects a synced one. Opening it plays it anyway.
 			throw new SyncException(new Message("craftsync.error.other_account"), SyncException.Next.BACK);
 		}
-		if (head == null || head.name().equals(state.commit)) {
+		if (head == null) {
+			if (state.uploaded()) {
+				throw removed(world, state);
+			}
 			return new Check(Plan.PLAY, null, null);
+		}
+		if (head.name().equals(state.commit)) {
+			if (foreign && hasLocalChanges(world)) {
+				LOG.info("Check {}: changed in a folder this game didn't sync, the player chooses", state.name);
+				RevCommit commit = git.fetch(state.branch, head);
+				return new Check(Plan.CONFLICT, commit, git.readInfo(commit));
+			}
+			return new Check(Plan.PLAY, null, git.localInfo(head));
 		}
 
 		LOG.info("Check {}: a newer version is online", state.name);
@@ -128,7 +157,8 @@ public final class Sync {
 		WorldInfo info = git.readInfo(commit);
 		Map<String, FileMeta> local = WorldFolder.manifest(world, state.files);
 		if (sameContent(local, shas(state.files))) {
-			return new Check(Plan.DOWNLOAD, commit, info);
+			// Downloading would silently undo the player putting a backup back: they choose.
+			return new Check(WorldState.putBack(world, state) ? Plan.OLDER : Plan.DOWNLOAD, commit, info);
 		}
 
 		Map<String, String> remote = names(git.readTree(commit));
@@ -139,11 +169,18 @@ public final class Sync {
 			state.save(world);
 			return new Check(Plan.PLAY, null, info);
 		}
-		if (!movedElsewhere(state, head, remote)) {
+		if (!foreign && !movedElsewhere(state, head, remote)) {
 			// Only this computer's own progress is new: it goes up at the next save.
 			return new Check(Plan.PLAY, null, info);
 		}
 		return new Check(Plan.CONFLICT, commit, info);
+	}
+
+	/** The world's branch was deleted online after it was uploaded: the player removed it there, so it stops syncing here. */
+	private SyncException removed(Path world, WorldState state) throws IOException {
+		LOG.info("{} is no longer online: sync turned off here", state.name);
+		WorldState.unlink(world);
+		return new SyncException(new Message("craftsync.error.world_removed", state.name), SyncException.Next.BACK);
 	}
 
 	/** Replaces the world with {@code head}; the world is only touched once every file is on disk. */
@@ -263,14 +300,17 @@ public final class Sync {
 	public void enable(Path world, String name) throws Exception {
 		if (WorldState.resumable(world)) {
 			// Synced before: pick up the same branch again, the next opening brings both sides together.
-			WorldState.resume(world);
+			WorldState state = resume(world);
+			if (!state.uploaded()) {
+				uploadClosedWorld(world, state, null);
+			}
 			return;
 		}
 		WorldState state = WorldState.create(name);
 		try {
 			uploadClosedWorld(world, state, null);
 		} catch (Exception e) {
-			if (Activity.cancelled() && !state.uploaded()) {
+			if (Activity.cancelled() && !state.uploaded() && !landed(world, state)) {
 				// Cancelled by the player: the world isn't synced, rather than synced and waiting for the next game.
 				Files.deleteIfExists(world.resolve(WorldState.FILE));
 			}
@@ -278,22 +318,135 @@ public final class Sync {
 		}
 	}
 
+	/** Turns sync back on with the branch it had; removed online since, the world goes up again as a new one there. */
+	private WorldState resume(Path world) throws Exception {
+		WorldState.resume(world);
+		WorldState state = WorldState.of(world);
+		if (state.uploaded() && git.remoteHead(state.branch) == null) {
+			state.commit = null;
+			state.pending = null;
+			state.files = new TreeMap<>();
+			state.save(world);
+		}
+		return state;
+	}
+
+	/** The push of a first upload may have landed just before "Cancel": then the world is synced, not left alone online. */
+	private boolean landed(Path world, WorldState state) {
+		try {
+			ObjectId head = state.pending == null ? null : git.remoteHead(state.branch);
+			if (head != null && head.name().equals(state.pending)) {
+				state.commit = state.pending;
+				state.pending = null;
+				state.synced = System.currentTimeMillis();
+				state.save(world);
+				return true;
+			}
+		} catch (Exception e) {
+			LOG.warn("Could not tell whether the cancelled upload of {} landed", state.name, e);
+		}
+		return false;
+	}
+
 	/** "Upload" for a closed world: puts this computer's version online; false when the repository already has it. */
 	public boolean send(Path world) throws Exception {
 		WorldState state = WorldState.of(world);
 		ObjectId head = git.remoteHead(state.branch);
+		boolean foreign = WorldState.foreign(state);
 		if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
 			throw new SyncException(new Message("craftsync.error.other_account"), SyncException.Next.BACK);
 		}
-		if (head != null && head.name().equals(state.commit) && !hasLocalChanges(world)) {
+		if (head == null && state.uploaded()) {
+			throw removed(world, state);
+		}
+		boolean changed = hasLocalChanges(world);
+		if (head != null && head.name().equals(state.commit) && !changed) {
 			return false;
 		}
 		RevCommit base = head == null ? null : git.fetch(state.branch, head);
-		if (base != null && movedElsewhere(state, head, names(git.readTree(base)))) {
+		if (base != null && (foreign && changed || movedElsewhere(state, head, names(git.readTree(base))))) {
 			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
 		}
 		uploadClosedWorld(world, state, base);
 		return true;
+	}
+
+	/**
+	 * Sends the worlds whose last upload didn't finish: the game may have closed before it did. Run at startup, so the other
+	 * computers get them without waiting for this one to open them again.
+	 */
+	public void resumeUploads(Path saves) {
+		io.execute(() -> {
+			if (!storage.connected() || !Files.isDirectory(saves)) {
+				return;
+			}
+			List<Path> worlds;
+			try (Stream<Path> dirs = Files.list(saves)) {
+				worlds = dirs.filter(Files::isDirectory).toList();
+			} catch (IOException e) {
+				LOG.warn("Could not list the worlds to finish uploading", e);
+				return;
+			}
+			for (Path world : worlds) {
+				WorldState state = WorldState.of(world);
+				try {
+					if (state == null || !state.uploaded() || state.pending == null && !hasLocalChanges(world)) {
+						continue;
+					}
+					LOG.info("{} has changes that didn't go up before the game closed: sending them", state.name);
+					if (send(world)) {
+						notify.accept(new Message("craftsync.toast.sent", state.name));
+					}
+				} catch (Exception e) {
+					LOG.warn("Unsent changes of {} left for its next opening", state.name, e);
+					if (SyncException.isOffline(e)) {
+						return;
+					}
+				}
+			}
+		});
+	}
+
+	/** The versions of a world online, newest first: one per play session, and the versions brought back. */
+	public List<Version> versions(Path world) throws Exception {
+		List<Version> versions = new ArrayList<>();
+		for (Storage.Commit commit : storage.history(WorldState.of(world).branch, PRUNE_AT)) {
+			String message = commit.message().strip();
+			int space = message.indexOf(' ');
+			versions.add(new Version(commit.id(), commit.time(), space < 0 ? message : message.substring(space + 1), message.startsWith(RESTORED)));
+		}
+		return versions;
+	}
+
+	/**
+	 * Brings an older version back as the latest one, on every computer; the one it replaces stays in the history. This
+	 * computer's changes that aren't online yet go up first, so nothing is lost.
+	 */
+	public void restore(Path world, Version version) throws Exception {
+		Plan plan = check(world).plan();
+		if (plan == Plan.CONFLICT || plan == Plan.OLDER) {
+			throw new SyncException(new Message("craftsync.error.restore_first"), SyncException.Next.BACK);
+		}
+		if (plan == Plan.PLAY && hasLocalChanges(world)) {
+			send(world);
+		}
+		WorldState state = WorldState.of(world);
+		ObjectId head = git.remoteHead(state.branch);
+		if (head == null) {
+			throw new SyncException(new Message("craftsync.error.world_gone"), SyncException.Next.BACK);
+		}
+		// The game that saved it is the one written: another computer must be warned the same way as before.
+		byte[] json = storage.readFile(version.id(), WorldInfo.FILE);
+		WorldInfo was = json == null ? null : WorldInfo.parse(json);
+		WorldInfo info = new WorldInfo(state.name, machine.host(), machine.id(), System.currentTimeMillis(), false,
+			was == null ? 0 : was.dataVersion(), was == null ? null : was.mods());
+		String restored = storage.restore(state.branch, version.id(), head.name(),
+			Json.GSON.toJson(info).getBytes(StandardCharsets.UTF_8), RESTORED + " " + machine.host());
+		if (restored == null) {
+			throw new SyncException(new Message("craftsync.error.moved"), SyncException.Next.BACK);
+		}
+		LOG.info("{} brought back to the version of {}", state.name, version.time());
+		download(world, state, git.fetch(state.branch, ObjectId.fromString(restored)));
 	}
 
 	/** True when the world changed on this computer since it last matched the repository. */
@@ -395,7 +548,7 @@ public final class Sync {
 				// Already synced means the session just never started (logged in mid-game): nothing to set up.
 				if (!WorldState.isSynced(world)) {
 					if (WorldState.resumable(world)) {
-						WorldState.resume(world);
+						resume(world);
 					} else {
 						WorldState.create(name).save(world);
 					}
@@ -403,7 +556,7 @@ public final class Sync {
 				begin(world, game);
 				// Queued behind the session's own start, so it is ready when the save comes.
 				io.execute(this::sendNow);
-			} catch (IOException e) {
+			} catch (Exception e) {
 				LOG.warn("Could not turn sync on", e);
 				notify.accept(SyncException.describe(e));
 			}
@@ -479,13 +632,13 @@ public final class Sync {
 		git.close();
 	}
 
-	/** Closing the game never hangs on the network: what doesn't make it in time goes up at the next save of that world. */
+	/** Closing the game never hangs on the network: what doesn't make it in time goes up at the next start ({@link #resumeUploads}). */
 	private void awaitUploads() {
 		io.shutdown();
 		try {
 			LOG.info("Game closing: waiting up to 5 s for CraftSync");
 			if (!io.awaitTermination(5, TimeUnit.SECONDS)) {
-				LOG.info("Still busy, closing anyway: what wasn't sent goes up at the next save of the world");
+				LOG.info("Still busy, closing anyway: what wasn't sent goes up at the next start");
 			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -494,7 +647,7 @@ public final class Sync {
 
 	boolean prune(String branch) throws SyncException {
 		try {
-			return storage.pruneHistory(branch, KEEP);
+			return storage.pruneHistory(branch, KEEP, PRUNE_AT);
 		} catch (SyncException e) {
 			throw e;
 		} catch (IOException e) {
@@ -517,7 +670,8 @@ public final class Sync {
 	}
 
 	ObjectId insertInfo(ObjectInserter ins, String name, boolean open) throws IOException {
-		WorldInfo info = new WorldInfo(name, machine.host(), machine.id(), System.currentTimeMillis(), open);
+		Here game = here.get();
+		WorldInfo info = new WorldInfo(name, machine.host(), machine.id(), System.currentTimeMillis(), open, game.dataVersion(), game.mods());
 		return ins.insert(Constants.OBJ_BLOB, Json.GSON.toJson(info).getBytes(StandardCharsets.UTF_8));
 	}
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.5 - 2026-12-13
+
+- **Go back in time**: the clock next to a synced world in the CraftSync menu lists its last sessions online. "Bring back" makes one the latest version on every computer, and the one it replaces stays in the list
+- **GitHub App only**: logins made with an OAuth app, which could reach every repository of the account, are removed at startup with a message; set up your GitHub app once (or paste its Client ID if it already exists), your worlds stay as they are
+- A backup put back in a world folder is noticed: instead of replacing it with the latest version, the game asks which one you continue, and keeps the other as its own world
+- Each version online records the Minecraft version and the content mods that saved it: opening a world saved by a newer Minecraft asks you to update first, and missing mods are named before you open it
+- Changes that didn't go up before the game closed are sent at the next start, without waiting for the world to be opened again
+- A world deleted online stops syncing on each computer, with a message, instead of being uploaded again
+- A world copied from another game folder, or made from a zip, never passes its changes off as this computer's progress: you choose, as when both sides changed
+- Offline, saves no longer copy the world for nothing: the game checks for the network in the background and uploads as soon as it's back
+- The world folder itself can be a link (to a bigger disk, say); cache folders such as Distant Horizons' are left out with everything in them; a pipe or device file in a world stops its upload with a message
+- The login is checked again at every start: a worlds repository made public logs you out with what to fix. A refusal from GitHub that isn't confirmed, or a login renewed by another game, no longer logs you out
+- A first upload cancelled just after it landed keeps the world synced; old versions keep their dates when the history is trimmed, which now waits for 5 more sessions; the local cache cleanup shows in the activity indicator
+- New icon, centered
+
 ## 0.3.4 - 2026-12-13
 
 - A link inside a world, or a junction on Windows, now stops its upload with a message naming it, instead of being skipped: its files no longer count as deleted on your other computers

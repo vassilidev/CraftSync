@@ -40,6 +40,8 @@ final class Session {
 	private volatile boolean announce;
 	private boolean warnedUnreadable;
 	private boolean warnedOffline;
+	// The last upload found no network: saves stop copying the world, which would only grow until it comes back.
+	private volatile boolean offline;
 	// prime() took in changes that aren't online yet: a save with nothing new since still has them to send.
 	private volatile boolean ahead;
 	private long lastSnapshot;
@@ -62,6 +64,7 @@ final class Session {
 			}
 			LOG.info("Session start: {} ({})", state.name, state.branch);
 			ObjectId head = git.remoteHead(state.branch);
+			boolean foreign = WorldState.foreign(state);
 			// Checked again now that the account id is surely known: the world may have opened before it was.
 			if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
 				LOG.info("{} is synced by another GitHub account: not synced here", state.name);
@@ -70,8 +73,17 @@ final class Session {
 				sync.drop(this);
 				return;
 			}
+			if (head == null && state.uploaded()) {
+				// Deleted online after it was uploaded: the player removed it there.
+				LOG.info("{} is no longer online: sync turned off here", state.name);
+				broken = true;
+				sync.drop(this);
+				WorldState.unlink(world);
+				sync.notify.accept(new Message("craftsync.error.world_removed", state.name));
+				return;
+			}
 			if (head == null) {
-				// The branch is gone (deleted, or another account): the first save sends the whole world.
+				// Never uploaded yet (a first upload cancelled): the first save sends the whole world.
 				manifest = Map.of();
 				LOG.info("{} is not online yet: the first save uploads all of it", state.name);
 				started = true;
@@ -86,7 +98,9 @@ final class Session {
 				base = git.fetch(state.branch, head);
 			}
 			Map<String, ObjectId> files = git.readTree(base);
-			if (Sync.movedElsewhere(state, head, names(files))) {
+			// A folder this game never synced (see WorldState.foreign): its changes aren't taken as this computer's progress.
+			boolean changedElsewhere = foreign && !sameContent(WorldFolder.manifest(world, state.files), names(files));
+			if (changedElsewhere || Sync.movedElsewhere(state, head, names(files))) {
 				// The world was opened without the latest version (offline, or "play anyway"): never upload over it.
 				LOG.info("{} changed on another computer since this one last saw it: uploads paused", state.name);
 				pause();
@@ -200,6 +214,13 @@ final class Session {
 			});
 			return;
 		}
+		if (offline) {
+			// Nothing can go up: rather than copy more of the world at every save, look for the network in the background.
+			busy = true;
+			lastSnapshot = System.currentTimeMillis();
+			sync.io.execute(this::lookForNetwork);
+			return;
+		}
 		if (!flush) {
 			// Costs a short hitch every autosave, which is acceptable in singleplayer.
 			game.flushNow();
@@ -274,9 +295,29 @@ final class Session {
 				sync.notify.accept(known.text);
 			} else {
 				LOG.warn("Autosave upload failed, will retry at next save", e);
+				offline = SyncException.isOffline(e);
 				if (announced) {
 					sync.notify.accept(SyncException.describe(e));
 				}
+			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Back online, the next save copies and sends everything that changed meanwhile; the final upload would anyway. */
+	private void lookForNetwork() {
+		try {
+			sync.git.remoteHead(state.branch);
+			LOG.info("{}: network back, the next save goes up", state.name);
+			offline = false;
+			lastSnapshot = 0;
+			game.requestSave();
+		} catch (Exception e) {
+			LOG.debug("Still offline", e);
+			if (announce) {
+				announce = false;
+				sync.notify.accept(new Message("craftsync.toast.offline"));
 			}
 		} finally {
 			busy = false;

@@ -16,6 +16,7 @@ import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,12 +41,15 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Two computers sharing one repository, played through the engine the way the game drives it. */
 class SyncTest {
+	private static final Sync.Here HERE = new Sync.Here(4790, List.of("create"));
+
 	@TempDir
 	Path tmp;
 	private LocalStorage remote;
@@ -58,7 +63,7 @@ class SyncTest {
 	private final List<Sync> pcs = new ArrayList<>();
 
 	private Sync pc(String name) {
-		Sync sync = new Sync(tmp.resolve(name), remote, toasts::add);
+		Sync sync = new Sync(tmp.resolve(name), remote, toasts::add, () -> HERE);
 		pcs.add(sync);
 		return sync;
 	}
@@ -733,7 +738,8 @@ class SyncTest {
 		Path world = newWorld("a");
 		a.enable(world, "Monde");
 		String branch = WorldState.of(world).branch;
-		a.begin(world, new FakeGame());
+		FakeGame game = new FakeGame();
+		a.begin(world, game);
 		drain(a);
 		// A snapshot reached the repository but its reply was lost: the session only knows it as pending.
 		ObjectId landed = commitOnRemote(branch, Map.of("level.dat", "level", "region/r.0.0.mca", "landed"));
@@ -749,10 +755,144 @@ class SyncTest {
 		remote.offline = false;
 		write(world, "region/r.0.0.mca", "back online");
 		a.sendNow();
+		// Offline, a save only looks for the network; once found, it asks the game for the save that goes up.
+		int saves = game.saves.get();
+		a.onSave(true);
+		drain(a);
+		assertEquals(saves + 1, game.saves.get());
 		a.onSave(true);
 		drain(a);
 		assertEquals(Sync.Live.READY, a.live());
 		assertEquals("back online", new String(remote.readFile(branch, "region/r.0.0.mca")));
+	}
+
+	@Test
+	void anOlderVersionComesBackOnEveryComputer() throws Exception {
+		Sync a = pc("a");
+		Sync b = pc("b");
+		Path[] worlds = shared(a, b);
+		write(worlds[0], "region/r.0.0.mca", "second");
+		a.send(worlds[0]);
+		List<Sync.Version> versions = a.versions(worlds[0]);
+		assertEquals(2, versions.size());
+
+		a.restore(worlds[0], versions.get(1));
+		assertEquals("region", read(worlds[0], "region/r.0.0.mca"));
+		List<Sync.Version> after = a.versions(worlds[0]);
+		assertEquals(3, after.size(), "the version it replaced stays");
+		assertTrue(after.getFirst().restored());
+		assertEquals(4790, a.check(worlds[0]).info().dataVersion());
+		assertEquals(Sync.Plan.DOWNLOAD, b.check(worlds[1]).plan());
+	}
+
+	@Test
+	void unsentChangesGoUpAtTheNextStart() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		write(world.resolveSibling("Pas synchro"), "level.dat", "local");
+		// Saved by the game, which closed before the upload.
+		write(world, "region/r.0.0.mca", "last save");
+
+		a.resumeUploads(world.getParent());
+		drain(a);
+		assertEquals("last save", new String(remote.readFile(WorldState.of(world).branch, "region/r.0.0.mca")));
+		assertTrue(toasted("craftsync.toast.sent"));
+		assertNull(WorldState.of(world.resolveSibling("Pas synchro")));
+	}
+
+	@Test
+	void aBackupPutBackIsNotSilentlyReplaced() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		Path backup = tmp.resolve("backup");
+		copyAll(world, backup);
+		write(world, "region/r.0.0.mca", "later");
+		a.send(world);
+
+		WorldFolder.deleteTree(world);
+		copyAll(backup, world);
+		assertEquals(Sync.Plan.OLDER, a.check(world).plan());
+	}
+
+	@Test
+	void changesMadeInAFolderThisGameNeverSyncedAreNotTakenAsItsProgress() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		// A map made from a zip of the world, opened in a game folder that never synced it.
+		Files.delete(tmp.resolve("a").resolve("known-worlds"));
+		write(world, "region/r.0.0.mca", "changed elsewhere");
+
+		assertEquals(Sync.Plan.CONFLICT, a.check(world).plan());
+		assertEquals("craftsync.error.moved", assertThrows(SyncException.class, () -> a.send(world)).text.key());
+	}
+
+	@Test
+	void aWorldDeletedOnlineStopsSyncingHere() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		deleteRemoteBranch(WorldState.of(world).branch);
+
+		assertEquals("craftsync.error.world_removed", assertThrows(SyncException.class, () -> a.check(world)).text.key());
+		assertNull(WorldState.of(world));
+		a.enable(world, "Monde");
+		assertNotNull(remote.head(WorldState.of(world).branch), "turned on again, it goes up as a new world");
+	}
+
+	@Test
+	void theGameThatSavedTheLatestVersionIsKnownBeforeOpeningIt() throws Exception {
+		Sync a = pc("a");
+		Path world = newWorld("a");
+		a.enable(world, "Monde");
+		WorldInfo info = a.check(world).info();
+		assertEquals(4790, info.dataVersion());
+		assertEquals(List.of("create"), info.missingMods(List.of()));
+		assertEquals(List.of(), info.missingMods(List.of("create", "sodium")));
+	}
+
+	@Test
+	void aWorldFolderThatIsALinkIsSyncedThroughIt() throws Exception {
+		Path world = newWorld("a");
+		Path link = tmp.resolve("linked");
+		Files.createSymbolicLink(link, world);
+		assertEquals(Set.of("level.dat", "region/r.0.0.mca"), WorldFolder.scan(link).keySet());
+	}
+
+	@Test
+	void cacheFoldersAreLeftOutWithEverythingInThem() throws Exception {
+		Path world = newWorld("a");
+		write(world, "data/DistantHorizons/lod.sqlite", "cache");
+		write(tmp, "elsewhere/x", "x");
+		Files.createSymbolicLink(world.resolve("data/DistantHorizons/link"), tmp.resolve("elsewhere"));
+		write(world, "region/.DS_Store", "finder");
+		assertEquals(Set.of("level.dat", "region/r.0.0.mca"), WorldFolder.scan(world).keySet());
+	}
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void aPipeInAWorldBlocksItsUpload() throws Exception {
+		Path world = newWorld("a");
+		assertEquals(0, new ProcessBuilder("mkfifo", world.resolve("region/pipe").toString()).start().waitFor());
+		SyncException refused = assertThrows(SyncException.class, () -> WorldFolder.scan(world));
+		assertEquals("craftsync.error.special_file", refused.text.key());
+	}
+
+	private static void copyAll(Path from, Path to) throws IOException {
+		List<Path> files;
+		try (Stream<Path> walk = Files.walk(from)) {
+			files = walk.toList();
+		}
+		for (Path file : files) {
+			Path target = to.resolve(from.relativize(file).toString());
+			if (Files.isDirectory(file)) {
+				Files.createDirectories(target);
+			} else {
+				Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES);
+			}
+		}
 	}
 
 	@Test

@@ -40,5 +40,5 @@ replay_*.log
 *.hprof
 *.jfr
 
-# private settings (GitHub OAuth client id)
+# private settings (GitHub app Client ID)
 local.properties
