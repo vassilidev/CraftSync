@@ -57,7 +57,6 @@ No Realms subscription, no server, no USB stick, no git to install.
 **🧱 Identical everywhere**
 - Map, chests, inventory, XP, advancements, stats
 - Snapshot taken right after a full save, never a half-written file
-- Distant Horizons cache is skipped, it rebuilds itself
 
 </td>
 </tr>
