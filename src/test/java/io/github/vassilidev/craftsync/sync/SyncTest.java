@@ -36,6 +36,7 @@ import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.TreeFormatter;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -54,8 +55,20 @@ class SyncTest {
 		remote = new LocalStorage(tmp.resolve("remote.git"));
 	}
 
+	private final List<Sync> pcs = new ArrayList<>();
+
 	private Sync pc(String name) {
-		return new Sync(tmp.resolve(name), remote, toasts::add);
+		Sync sync = new Sync(tmp.resolve(name), remote, toasts::add);
+		pcs.add(sync);
+		return sync;
+	}
+
+	@AfterEach
+	void closeCaches() throws Exception {
+		// Windows can't delete the temporary folder while git holds files of it open.
+		for (Sync sync : pcs) {
+			sync.close();
+		}
 	}
 
 	private Path newWorld(String pc) throws IOException {

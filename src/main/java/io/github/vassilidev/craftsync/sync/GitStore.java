@@ -119,6 +119,18 @@ final class GitStore {
 		return true;
 	}
 
+	/** Lets go of the cache files, which Windows can't delete while they are open. The game never needs it, the tests do. */
+	synchronized void close() throws IOException {
+		if (repo != null) {
+			repo.close();
+			repo = null;
+		}
+		if (owner != null) {
+			owner.channel().close();
+			owner = null;
+		}
+	}
+
 	ObjectInserter inserter() throws Exception {
 		return repo().newObjectInserter();
 	}

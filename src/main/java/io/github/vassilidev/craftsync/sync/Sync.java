@@ -472,6 +472,13 @@ public final class Sync {
 		}
 	}
 
+	/** For tests: the game never closes its cache. */
+	void close() throws Exception {
+		io.shutdown();
+		io.awaitTermination(10, TimeUnit.SECONDS);
+		git.close();
+	}
+
 	/** Closing the game never hangs on the network: what doesn't make it in time goes up at the next save of that world. */
 	private void awaitUploads() {
 		io.shutdown();
