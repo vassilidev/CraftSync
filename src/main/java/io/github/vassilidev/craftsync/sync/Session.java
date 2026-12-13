@@ -252,7 +252,9 @@ final class Session {
 				Files.copy(world.resolve(path), target, StandardCopyOption.COPY_ATTRIBUTES);
 			}
 			// Some region files (points of interest) are still written by a background worker after the save returns.
-			// If one moved while we copied, the copy may be torn: skip this snapshot and take the next one.
+			// If one moved while we copied, the copy may be torn: skip this snapshot and take the next one. Mods that write
+			// chunks on their own threads (C2ME, Moonrise) may cause this at most saves, untested: then the session goes up
+			// whole with the final upload, made once the world is closed.
 			if (!WorldFolder.unchanged(world, scan, changed)) {
 				LOG.info("A file of {} was still being written: snapshot skipped", state.name);
 				busy = false;

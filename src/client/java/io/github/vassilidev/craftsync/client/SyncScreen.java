@@ -378,7 +378,11 @@ final class SyncScreen extends Screen {
 			+ "&webhook_active=false&device_flow_enabled=true");
 	}
 
-	/** The app's installation page, found from the name the guide suggested; the list of the player's apps if it isn't known. */
+	/**
+	 * The app's installation page, found from the name the guide suggested; the list of the player's apps if it isn't known.
+	 * A guess: GitHub only tells an app's final name to one made from a manifest, which can't turn device flow on. The setup
+	 * guide covers a name changed on GitHub.
+	 */
 	private static URI installPage() {
 		return Files.exists(APP_NAME)
 			? URI.create("https://github.com/apps/" + appName().toLowerCase(Locale.ROOT).replace(' ', '-') + "/installations/new")
