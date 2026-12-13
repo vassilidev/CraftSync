@@ -48,6 +48,15 @@ public final class Account {
 	// The id stays when the account is renamed; logins saved before 0.2.5 get it from refresh().
 	private record Saved(String token, String login, @Nullable Long id) {}
 
+	private static final class Token extends UsernamePasswordCredentialsProvider {
+		private final String token;
+
+		Token(String token) {
+			super("x-access-token", token);
+			this.token = token;
+		}
+	}
+
 	public record DeviceCode(String deviceCode, String userCode, String uri, int interval) {}
 
 	private static volatile @Nullable Saved current = load();
@@ -67,12 +76,17 @@ public final class Account {
 
 		@Override
 		public String url() throws SyncException {
+			// Every git call starts here, on the sync thread: a login saved before 0.2.5 learns its account id before any upload.
+			Saved saved = current;
+			if (saved != null && saved.id() == null) {
+				refresh();
+			}
 			return "https://github.com/" + saved().login() + "/" + REPO_NAME + ".git";
 		}
 
 		@Override
 		public CredentialsProvider credentials() throws SyncException {
-			return new UsernamePasswordCredentialsProvider("x-access-token", saved().token());
+			return new Token(saved().token());
 		}
 
 		@Override
@@ -86,8 +100,8 @@ public final class Account {
 		}
 
 		@Override
-		public SyncException refused() {
-			return expired();
+		public SyncException refused(@Nullable CredentialsProvider used) {
+			return expired(used instanceof Token token ? token.token : null);
 		}
 	};
 
@@ -228,7 +242,7 @@ public final class Account {
 		if (response.statusCode() == 404) {
 			return null;
 		}
-		check(response.statusCode(), path);
+		check(response.statusCode(), path, saved.token());
 		return response.body();
 	}
 
@@ -279,7 +293,7 @@ public final class Account {
 			api(token, "POST", "/user/repos", body);
 			return;
 		}
-		check(repo.statusCode(), REPO_NAME);
+		check(repo.statusCode(), REPO_NAME, token);
 		JsonObject existing = parseObject(repo.body());
 		if (existing == null || !existing.has("private") || !existing.get("private").getAsBoolean()) {
 			throw new SyncException(new Message("craftsync.login.repo_public", REPO_NAME), SyncException.Next.RETRY);
@@ -295,7 +309,7 @@ public final class Account {
 			.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body.toString()))
 			.build();
 		HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString());
-		check(response.statusCode(), path);
+		check(response.statusCode(), path, token);
 		return JsonParser.parseString(response.body());
 	}
 
@@ -310,7 +324,7 @@ public final class Account {
 
 	private static JsonObject form(String url, String body) throws IOException {
 		HttpResponse<String> response = send(formRequest(url, body), HttpResponse.BodyHandlers.ofString());
-		check(response.statusCode(), url);
+		check(response.statusCode(), url, null);
 		return JsonParser.parseString(response.body()).getAsJsonObject();
 	}
 
@@ -332,9 +346,10 @@ public final class Account {
 		}
 	}
 
-	private static void check(int status, String what) throws IOException {
-		if (status == 401) {
-			throw expired();
+	/** {@code token} is the one the request was sent with, null for the login endpoints, which use none. */
+	private static void check(int status, String what, @Nullable String token) throws IOException {
+		if (status == 401 && token != null) {
+			throw expired(token);
 		}
 		if (status >= 300) {
 			throw new IOException("GitHub answered " + status + " for " + what);
@@ -342,12 +357,16 @@ public final class Account {
 	}
 
 	/** Forgets a token GitHub no longer accepts, so the menu offers to log in again. */
-	private static SyncException expired() {
-		current = null;
-		try {
-			Files.deleteIfExists(FILE);
-		} catch (IOException e) {
-			LOG.warn("Could not delete {}", FILE, e);
+	private static SyncException expired(@Nullable String token) {
+		Saved saved = current;
+		// A late reply to a request sent with an older token must not log out a login made since.
+		if (saved != null && (token == null || saved.token().equals(token))) {
+			current = null;
+			try {
+				Files.deleteIfExists(FILE);
+			} catch (IOException e) {
+				LOG.warn("Could not delete {}", FILE, e);
+			}
 		}
 		return new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
 	}

@@ -30,14 +30,18 @@ public final class WorldOpening {
 		}
 		Minecraft mc = Minecraft.getInstance();
 		Path world = mc.getLevelSource().getLevelPath(levelId);
+		WorldState state = WorldState.of(world);
+		if (state == null) {
+			// Only CraftSync's own downloads leave a journal: one in any other world is not ours to replay.
+			return false;
+		}
 		try {
 			WorldFolder.recover(world);
 		} catch (IOException e) {
 			SyncFlows.showError(mc.gui.screen(), e, () -> flows.openWorld(levelId, onCancel));
 			return true;
 		}
-		WorldState state = WorldState.of(world);
-		if (state == null || !Account.connected()) {
+		if (!Account.connected()) {
 			return false;
 		}
 

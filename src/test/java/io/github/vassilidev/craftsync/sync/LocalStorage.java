@@ -63,7 +63,7 @@ final class LocalStorage implements Storage {
 	}
 
 	@Override
-	public SyncException refused() {
+	public SyncException refused(@Nullable CredentialsProvider used) {
 		return new SyncException(new Message("craftsync.error.session"), SyncException.Next.FIX_IN_MENU);
 	}
 

@@ -180,7 +180,8 @@ public final class WorldFolder {
 		// Any world can hold these files, a downloaded map included: nothing they name may lead outside of it.
 		for (String created : Files.readAllLines(journal)) {
 			Path file = inside(world, created);
-			if (file != null) {
+			// A download only creates files: a folder here comes from a journal CraftSync didn't write.
+			if (file != null && !Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
 				Files.deleteIfExists(file);
 			}
 		}
@@ -242,13 +243,14 @@ public final class WorldFolder {
 		try (Stream<Path> files = Files.walk(from)) {
 			for (Path p : files.toList()) {
 				String path = from.relativize(p).toString().replace('\\', '/');
-				if (path.equals("session.lock") || path.startsWith(WorldState.FILE)) {
+				if (excluded(path)) {
 					continue;
 				}
 				Path target = to.resolve(from.relativize(p).toString());
-				if (Files.isDirectory(p)) {
+				// Like the sync itself, a link is skipped: copying what it points to could pull in a file from outside.
+				if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
 					Files.createDirectories(target);
-				} else {
+				} else if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
 					Files.copy(p, target, StandardCopyOption.COPY_ATTRIBUTES);
 				}
 			}

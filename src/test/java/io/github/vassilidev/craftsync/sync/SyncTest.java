@@ -4,12 +4,16 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +65,32 @@ class SyncTest {
 		Path file = world.resolve(path);
 		Files.createDirectories(file.getParent());
 		Files.writeString(file, text);
+	}
+
+	/** Eight region files of 1000 bytes that don't compress, so a pack holding them is that big. */
+	private static void writeRandom(Path world) throws IOException {
+		Random random = new Random(1);
+		for (int i = 0; i < 8; i++) {
+			byte[] bytes = new byte[1000];
+			random.nextBytes(bytes);
+			Files.write(world.resolve("region/r." + i + ".1.mca"), bytes);
+		}
+	}
+
+	private void deleteRemoteBranch(String branch) throws IOException {
+		try (Repository repo = new FileRepositoryBuilder().setGitDir(tmp.resolve("remote.git").toFile()).build()) {
+			RefUpdate ref = repo.updateRef(Constants.R_HEADS + branch);
+			ref.setForceUpdate(true);
+			ref.delete();
+		}
+	}
+
+	/** The state as a version before 0.2.5 wrote it: without the account. */
+	private static void forgetAccount(Path world) throws IOException {
+		Path file = world.resolve(WorldState.FILE);
+		JsonObject state = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+		state.remove("accountId");
+		Files.writeString(file, state.toString());
 	}
 
 	private static String read(Path world, String path) throws IOException {
@@ -199,12 +229,7 @@ class SyncTest {
 			Sync a = pc("a");
 			Sync b = pc("b");
 			Path world = newWorld("a");
-			Random random = new Random(1);
-			for (int i = 0; i < 8; i++) {
-				byte[] bytes = new byte[1000];
-				random.nextBytes(bytes);
-				Files.write(world.resolve("region/r." + i + ".1.mca"), bytes);
-			}
+			writeRandom(world);
 			a.enable(world, "Monde");
 
 			// The repository took each push as one pack: none may be over the limit, give or take the trees.
@@ -222,6 +247,70 @@ class SyncTest {
 		} finally {
 			Sync.maxPush = limit;
 		}
+	}
+
+	@Test
+	void aRefusedBigUploadLeavesNoPartsOnline() throws Exception {
+		long limit = Sync.maxPush;
+		Sync.maxPush = 3000;
+		try {
+			Sync a = pc("a");
+			Sync b = pc("b");
+			Path[] worlds = shared(a, b);
+			String branch = WorldState.of(worlds[0]).branch;
+			RevCommit seen = remote.head(branch);
+			write(worlds[1], "level.dat", "b");
+			assertTrue(b.send(worlds[1]));
+
+			writeRandom(worlds[0]);
+			assertThrows(SyncException.class, () -> a.uploadClosedWorld(worlds[0], seen));
+			assertNull(remote.head("upload/" + branch));
+		} finally {
+			Sync.maxPush = limit;
+		}
+	}
+
+	@Test
+	void aWorldSyncedBeforeAccountIdsByAnotherAccountIsLeftOut() throws Exception {
+		Sync a = pc("a");
+		Path mine = newWorld("a");
+		a.enable(mine, "Monde");
+		// A friend's world: uploaded, but to their repository, so this one doesn't have its branch.
+		Path theirs = mine.resolveSibling("Ami");
+		write(theirs, "level.dat", "ami");
+		a.enable(theirs, "Ami");
+		deleteRemoteBranch(WorldState.of(theirs).branch);
+		forgetAccount(mine);
+		forgetAccount(theirs);
+
+		assertEquals(Sync.Plan.PLAY, a.check(theirs).plan());
+		assertNull(WorldState.of(theirs));
+		assertEquals(Sync.Plan.PLAY, a.check(mine).plan());
+		assertNotNull(WorldState.of(mine));
+	}
+
+	@Test
+	void aJournalNamingAFolderDoesNotLockTheWorld() throws Exception {
+		Path world = newWorld("a");
+		Files.writeString(world.resolve(WorldFolder.JOURNAL), "region\n");
+		WorldFolder.recover(world);
+		assertEquals("region", read(world, "region/r.0.0.mca"));
+		assertFalse(Files.exists(world.resolve(WorldFolder.JOURNAL)));
+	}
+
+	@Test
+	void aWorldCopyLeavesLinksAndSyncFilesOut() throws Exception {
+		Path world = newWorld("a");
+		Path secret = tmp.resolve("secret.txt");
+		Files.writeString(secret, "secret");
+		Files.createSymbolicLink(world.resolve("link.txt"), secret);
+		Files.writeString(world.resolve("CRAFTSYNC.LOCAL.JSON.OFF"), "{}");
+
+		Path copy = tmp.resolve("copy");
+		WorldFolder.copyTree(world, copy);
+		assertFalse(Files.exists(copy.resolve("link.txt"), LinkOption.NOFOLLOW_LINKS));
+		assertFalse(Files.exists(copy.resolve("CRAFTSYNC.LOCAL.JSON.OFF")));
+		assertEquals("level", read(copy, "level.dat"));
 	}
 
 	@Test

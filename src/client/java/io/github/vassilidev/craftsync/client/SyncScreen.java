@@ -283,14 +283,9 @@ final class SyncScreen extends Screen {
 	private void confirmStop(String name, Path dir) {
 		minecraft.gui.setScreen(new PopupScreen.Builder(this, Component.translatable("craftsync.stop.title", name))
 			.addMessage(Component.translatable("craftsync.stop.message"))
-			.addButton(Component.translatable("craftsync.stop"), p -> {
-				try {
-					WorldState.unlink(dir);
-					refresh();
-				} catch (IOException e) {
-					SyncFlows.showError(this, e, () -> confirmStop(name, dir));
-				}
-			})
+			// On the sync thread, behind the last upload of a world just closed, which writes the sync state back.
+			.addButton(Component.translatable("craftsync.stop"), p -> SyncFlows.runTask(this,
+				Component.translatable("craftsync.stopping", name), () -> WorldState.unlink(dir), this::refresh))
 			.addButton(CommonComponents.GUI_CANCEL, p -> minecraft.gui.setScreen(this))
 			.build());
 	}

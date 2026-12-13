@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.eclipse.jgit.lib.ObjectId;
 import org.jspecify.annotations.Nullable;
 
 /** Saved inside a synced world folder: its branch online and the version this computer last had in common with it. */
@@ -19,6 +20,8 @@ public final class WorldState {
 	static final String FILE = "craftsync.local.json";
 	private static final String PAUSED = FILE + ".off";
 	private static final String BRANCH_PREFIX = "worlds/";
+	// Marks a world synced before 0.2.5 by an account whose id is unknown, but not this one.
+	private static final String OTHER = "other";
 	// Who is logged in, set by Sync: there is one account per game.
 	static volatile Supplier<@Nullable String> account = () -> null;
 
@@ -75,10 +78,28 @@ public final class WorldState {
 		return copied || !ours(state) ? null : state;
 	}
 
-	/** A state written before 0.2.5 names no account: it becomes this one's at its next save. */
-	private static boolean ours(@Nullable WorldState state) {
+	/** False for a world synced by another account. A state written before 0.2.5 names none: see {@link #claim}. */
+	static boolean ours(@Nullable WorldState state) {
+		if (state == null || state.accountId == null) {
+			return true;
+		}
 		String me = account.get();
-		return state == null || state.accountId == null || me == null || state.accountId.equals(me);
+		// Until this login's id is known, only a world already marked as someone else's is left out.
+		return me == null ? !state.accountId.equals(OTHER) : state.accountId.equals(me);
+	}
+
+	/**
+	 * Called once the repository's {@code head} for the world is known. A state written before 0.2.5 names no account:
+	 * if it was uploaded but this repository doesn't have its branch, it came from someone else's, and is marked so that
+	 * it reads as not synced. Returns false then.
+	 */
+	static boolean claim(Path world, WorldState state, @Nullable ObjectId head) throws IOException {
+		if (state.accountId != null || head != null || state.commit == null) {
+			return true;
+		}
+		state.accountId = OTHER;
+		state.save(world);
+		return false;
 	}
 
 	public static boolean isSynced(Path world) {

@@ -21,6 +21,6 @@ public interface Storage {
 	/** One file of a branch's latest version, without fetching the whole world; null when it isn't there. */
 	byte @Nullable [] readFile(String branch, String path) throws IOException;
 
-	/** The credentials were refused: forgets them and says how to log in again. */
-	SyncException refused();
+	/** The credentials {@code used} were refused: forgets them, unless a new login replaced them, and says how to log in again. */
+	SyncException refused(@Nullable CredentialsProvider used);
 }

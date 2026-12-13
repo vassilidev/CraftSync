@@ -53,6 +53,12 @@ final class Session {
 		try {
 			LOG.info("Session start: {} ({})", state.name, state.branch);
 			ObjectId head = git.remoteHead(state.branch);
+			// Checked again now that the account id is surely known: the world may have opened before it was.
+			if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
+				LOG.info("{} is synced by another GitHub account: not synced here", state.name);
+				sync.drop(this);
+				return;
+			}
 			if (head == null) {
 				// The branch is gone (deleted, or another account): the first save sends the whole world.
 				manifest = Map.of();

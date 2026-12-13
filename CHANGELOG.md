@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6 - 2026-12-13
+
+- "Stop syncing" right after closing a world waits for its last upload, which could otherwise turn sync back on
+- A world someone shares with you, synced before 0.2.5 by their account, no longer goes into your repository
+- A downloaded map holding a broken CraftSync journal opens again: only synced worlds replay it, and never on a folder
+- Copying a world in a conflict skips links, and CraftSync's own files whatever their case
+- An upload in parts that ends up refused deletes the parts it sent
+- A late reply to a request made before you logged in again no longer logs you out
+
 ## 0.2.5 - 2026-12-13
 
 - Worlds are tied to your GitHub account's id, not its name: renaming the account no longer makes them look unsynced. A login from an older version picks up the id at the next game start

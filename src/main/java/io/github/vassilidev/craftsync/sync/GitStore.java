@@ -35,6 +35,7 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.transport.PushResult;
+import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.RefLeaseSpec;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
@@ -92,9 +93,9 @@ final class GitStore {
 	}
 
 	private Map<String, Ref> remoteRefs() throws Exception {
-		return remote(() -> Git.lsRemoteRepository()
-			.setRemote(storage.url())
-			.setCredentialsProvider(storage.credentials())
+		return remote((url, credentials) -> Git.lsRemoteRepository()
+			.setRemote(url)
+			.setCredentialsProvider(credentials)
 			.setTimeout(TIMEOUT_S)
 			.setHeads(true)
 			.callAsMap());
@@ -106,9 +107,9 @@ final class GitStore {
 			Message previous = Activity.current();
 			Activity.set(new Message("craftsync.activity.fetch"));
 			try (Git git = new Git(repo)) {
-				remote(() -> git.fetch()
-					.setRemote(storage.url())
-					.setCredentialsProvider(storage.credentials())
+				remote((url, credentials) -> git.fetch()
+					.setRemote(url)
+					.setCredentialsProvider(credentials)
 					.setTimeout(TIMEOUT_S)
 					.setProgressMonitor(new Progress())
 					.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_REMOTES + "origin/" + branch))
@@ -139,9 +140,9 @@ final class GitStore {
 		Iterable<PushResult> results;
 		try (Git git = new Git(repo)) {
 			// The lease makes the push atomic: the repository refuses it if another computer pushed since we last looked.
-			results = remote(() -> git.push()
-				.setRemote(storage.url())
-				.setCredentialsProvider(storage.credentials())
+			results = remote((url, credentials) -> git.push()
+				.setRemote(url)
+				.setCredentialsProvider(credentials)
 				.setTimeout(TIMEOUT_S)
 				.setProgressMonitor(new Progress())
 				.setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branch + ":" + Constants.R_HEADS + branch))
@@ -166,9 +167,9 @@ final class GitStore {
 	void deleteBranch(String branch) throws Exception {
 		Repository repo = repo();
 		try (Git git = new Git(repo)) {
-			remote(() -> git.push()
-				.setRemote(storage.url())
-				.setCredentialsProvider(storage.credentials())
+			remote((url, credentials) -> git.push()
+				.setRemote(url)
+				.setCredentialsProvider(credentials)
 				.setTimeout(TIMEOUT_S)
 				.setRefSpecs(new RefSpec(":" + Constants.R_HEADS + branch))
 				.call());
@@ -300,18 +301,19 @@ final class GitStore {
 	}
 
 	private interface GitCall<T> {
-		T call() throws Exception;
+		T call(String url, @Nullable CredentialsProvider credentials) throws Exception;
 	}
 
 	/** Runs a call against the repository online; a rejected token becomes an expired session instead of a cryptic transport error. */
 	private <T> T remote(GitCall<T> call) throws Exception {
+		CredentialsProvider credentials = storage.credentials();
 		try {
-			return call.call();
+			return call.call(storage.url(), credentials);
 		} catch (TransportException e) {
 			String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
 			// Only GitHub's own 401 ("not authorized") means the token is gone: other failures must not log the player out.
 			if (message.contains("not authorized") && !message.contains("proxy")) {
-				throw storage.refused();
+				throw storage.refused(credentials);
 			}
 			throw e;
 		}

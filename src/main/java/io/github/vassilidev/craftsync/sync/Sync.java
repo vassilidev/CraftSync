@@ -107,6 +107,10 @@ public final class Sync {
 	public Check check(Path world) throws Exception {
 		WorldState state = WorldState.of(world);
 		ObjectId head = git.remoteHead(state.branch);
+		if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
+			LOG.info("{} is synced by another GitHub account: played as a world that isn't synced", state.name);
+			return new Check(Plan.PLAY, null, null);
+		}
 		if (head == null || head.name().equals(state.commit)) {
 			return new Check(Plan.PLAY, null, null);
 		}
@@ -215,6 +219,9 @@ public final class Sync {
 	public boolean send(Path world) throws Exception {
 		WorldState state = WorldState.of(world);
 		ObjectId head = git.remoteHead(state.branch);
+		if (!WorldState.ours(state) || !WorldState.claim(world, state, head)) {
+			throw new SyncException(new Message("craftsync.error.other_account"), SyncException.Next.BACK);
+		}
 		if (head != null && head.name().equals(state.commit) && !hasLocalChanges(world)) {
 			return false;
 		}
@@ -270,6 +277,13 @@ public final class Sync {
 		Session s = new Session(this, world, state, game);
 		session = s;
 		io.execute(s::start);
+	}
+
+	/** The session's world turned out to be synced by another account: nothing goes up when it closes. */
+	void drop(Session s) {
+		if (session == s) {
+			session = null;
+		}
 	}
 
 	/** Called on the server thread after every save. */
@@ -479,6 +493,9 @@ public final class Sync {
 			// Every save of a session replaces the previous one: one commit per session keeps the repository small.
 			if (!git.push(s.state.branch, commit, s.last)) {
 				LOG.info("Upload of {} refused: the repository has a version from another computer", s.state.name);
+				if (!parts.isEmpty()) {
+					deleteQuietly(side);
+				}
 				return false;
 			}
 			s.last = commit;
@@ -490,11 +507,7 @@ public final class Sync {
 			s.state.save(s.world);
 			LOG.info("Uploaded {} in {} ms", s.state.name, System.currentTimeMillis() - start);
 			if (!parts.isEmpty()) {
-				try {
-					git.deleteBranch(side);
-				} catch (Exception e) {
-					LOG.warn("Could not delete {}: the next big upload of the world replaces it", side, e);
-				}
+				deleteQuietly(side);
 			}
 			return true;
 		} finally {
@@ -523,6 +536,14 @@ public final class Sync {
 			size += blob.getValue();
 		}
 		return parts;
+	}
+
+	private void deleteQuietly(String branch) {
+		try {
+			git.deleteBranch(branch);
+		} catch (Exception e) {
+			LOG.warn("Could not delete {}: the next big upload of the world replaces it", branch, e);
+		}
 	}
 
 	private static String mb(long bytes) {
